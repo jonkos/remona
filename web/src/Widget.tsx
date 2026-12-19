@@ -12,6 +12,7 @@ type PublicFlow = {
   headline?: string;
   presenter?: string;
   language?: string;
+  direction?: 'ltr' | 'rtl';
   askEmail?: boolean;
   theme?: string;
   ctaLabel?: string;
@@ -113,6 +114,7 @@ type UrlContext = {
   page: string;
   linkCode: string;
   team: boolean;
+  language: string;
 };
 
 function readUrlContext(): UrlContext {
@@ -129,7 +131,8 @@ function readUrlContext(): UrlContext {
   if (company) visitor.company = company;
   const linkCode = params.get('remona_link') || '';
   const team = params.get('team') === '1';
-  const reserved = new Set(['embed', 'ask_email', 'uid', 'email', 'name', 'company', 'page', 'remona_link', 'team']);
+  const language = params.get('lang') || params.get('language') || '';
+  const reserved = new Set(['embed', 'ask_email', 'uid', 'email', 'name', 'company', 'page', 'remona_link', 'team', 'lang', 'language']);
   const source: Record<string, string> = {};
   params.forEach((value, key) => {
     if (reserved.has(key)) return;
@@ -140,7 +143,7 @@ function readUrlContext(): UrlContext {
     }
   });
   const page = params.get('page') || (embed ? '' : document.referrer || '');
-  return { embed, askEmail: params.get('ask_email') === '1', visitor, source, page, linkCode, team };
+  return { embed, askEmail: params.get('ask_email') === '1', visitor, source, page, linkCode, team, language };
 }
 
 function wsBase() {
@@ -630,6 +633,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
     (async () => {
       try {
         const infoParams = new URLSearchParams();
+        if (urlCtx.language) infoParams.set('lang', urlCtx.language);
         if (urlCtx.linkCode) infoParams.set('remona_link', urlCtx.linkCode);
         if (urlCtx.source.exp) infoParams.set('exp', urlCtx.source.exp);
         if (urlCtx.source.sig) infoParams.set('sig', urlCtx.source.sig);
@@ -641,7 +645,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         const f = info.flow as PublicFlow;
         setFlow(f);
         flowRef.current = f;
-        const lang = f.language || 'en';
+        const lang = f.language || urlCtx.language || 'en';
         setLanguage(lang);
         languageRef.current = lang;
 
@@ -1502,8 +1506,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
 
   const latestAssistant = [...messages].reverse().find((m) => m.role === 'assistant')?.text || '';
 
+  const rtl = ['ar', 'he', 'fa', 'ur', 'yi'].includes(baseLang(language));
   return (
-    <div className={`od-page od-phase-${phase} ${urlCtx.embed ? 'od-embedded' : ''}`} style={brandStyle}>
+    <div className={`od-page od-phase-${phase} ${urlCtx.embed ? 'od-embedded' : ''}`} style={brandStyle} dir={rtl ? 'rtl' : 'ltr'} lang={language}>
       {phase === 'lobby' && (
         <div className="od-lobby">
           <div className="od-lobby-top">

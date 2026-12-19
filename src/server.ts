@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { Resolver } from 'node:dns/promises';
 import Fastify from 'fastify';
@@ -55,6 +55,18 @@ import {
 import { normalizeLeadRouting, routeLead } from './routing.js';
 import { ALL_ROLES, ROLE_DESCRIPTIONS, invitableRole, isReadOnlyRole, isStaffRole, normalizeRole } from './roles.js';
 import { linkExpired, signedShareLinkUrl, verifyShareLinkSignature } from './signed-links.js';
+import {
+  LOCALIZATION_LANGUAGES,
+  applyManualScript,
+  baseLanguage,
+  directionForLanguage,
+  generateLocalizedScreenshots,
+  localizedFlow,
+  translateFlowScript,
+  writeLocalizationCaptions,
+  type ManualScript,
+  type ScriptTranslation,
+} from './localization.js';
 import { buildHandoffBrief, deliverHandoff, handoffDestinations } from './handoff.js';
 import { cleanPersonalization, personalizeFlow, personalizationFromParts } from './personalize.js';
 import * as store from './store.js';
@@ -71,6 +83,7 @@ import {
   ttsInfo,
   wavDurationSeconds,
 } from './tts.js';
+import type { ApiKey, Deal, DealStage, DemoPersonalization, Finding, Flow, FlowAb, FlowLocalization, LeadRoutingSettings, LinkCard, Meeting, ReportFrequency, SandboxLease, SandboxSettings, Session, SessionAlert, Team, TeamBranding, TeamReporting, User, UserRole, VisitorInfo, Pronunciation } from './types.js';
 import {
   BRAND_VOICE_TEMPLATES,
   SUPPORTED_LANGUAGES,
@@ -80,7 +93,6 @@ import {
   sampleQualityFor,
   supportedLanguage,
 } from './voice-studio.js';
-import type { ApiKey, Deal, DealStage, DemoPersonalization, Finding, Flow, FlowAb, LeadRoutingSettings, LinkCard, Meeting, ReportFrequency, SandboxLease, Pronunciation, SandboxSettings, Session, SessionAlert, Team, TeamBranding, TeamReporting, User, UserRole, VisitorInfo } from './types.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 await app.register(fastifyWebsocket);
@@ -819,6 +831,7 @@ function publicFlow(flow: Flow, variant?: 'A' | 'B', personalization?: DemoPerso
     headline: flow.headline,
     presenter: flow.presenter,
     language: flow.language,
+    direction: directionForLanguage(flow.language),
     voiceProfileId: flow.voiceProfileId || null,
     pronunciations: flow.pronunciations || [],
     sttHotwords: flow.sttHotwords || [],
@@ -6880,11 +6893,16 @@ app.post('/api/flows/:id/links', async (req, reply) => {
   if (!flow) return reply.code(404).send({ error: 'flow not found' });
   const body = (req.body || {}) as any;
   const name = String(body.name || 'Shared link');
-  let opts: { expiresAt?: string; signed?: boolean };
+  let opts: { expiresAt?: string; signed?: boolean; language?: string };
   try {
     opts = linkAccessFromBody(body);
   } catch (err) {
     return bad(reply, (err as Error).message);
+  }
+  if (body.language !== undefined && body.language !== null && body.language !== '') {
+    const language = supportedLanguage(body.language);
+    if (!language) return bad(reply, 'language is not supported');
+    opts.language = language;
   }
   if (opts.signed && !opts.expiresAt) opts.expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
   if (opts.expiresAt && new Date(opts.expiresAt).getTime() <= Date.now()) {
@@ -6910,10 +6928,18 @@ app.patch('/api/links/:id', async (req, reply) => {
   if (access.expiresAt && new Date(access.expiresAt).getTime() <= Date.now()) {
     return bad(reply, 'Link expiry must be in the future.');
   }
-  const patch: { name?: string; expiresAt?: string | null; signed?: boolean } = {};
+  const patch: { name?: string; expiresAt?: string | null; signed?: boolean; language?: string | null } = {};
   if (name !== undefined) patch.name = name;
   if (body.expiresAt !== undefined || body.ttlHours !== undefined) patch.expiresAt = access.expiresAt || null;
   if (body.signed !== undefined) patch.signed = Boolean(access.signed);
+  if (body.language !== undefined) {
+    if (body.language === null || body.language === '') patch.language = null;
+    else {
+      const language = supportedLanguage(body.language);
+      if (!language) return bad(reply, 'language is not supported');
+      patch.language = language;
+    }
+  }
   const link = store.updateShareLink(String((req.params as any).id), patch, teamIdFor(req));
   if (!link) return reply.code(404).send({ error: 'link not found' });
   const flow = store.getFlow(link.demoId, teamIdFor(req));
@@ -6925,6 +6951,308 @@ app.delete('/api/links/:id', async (req, reply) => {
   const link = store.listShareLinks(undefined, teamIdFor(req)).find((l) => l.id === String((req.params as any).id));
   const ok = store.deleteShareLink(String((req.params as any).id), teamIdFor(req));
   return ok ? { ok: true } : reply.code(404).send({ error: 'link not found' });
+});
+
+/* ------------------------------ Localization Studio ------------------------------ */
+
+function localizationLinks(req: any, flow: Flow, teamId: string) {
+  return store
+    .listShareLinks(flow.id, teamId)
+    .filter((link) => Boolean(link.language))
+    .map((link) => linkView(req, flow, link));
+}
+
+function localizationView(req: any, flow: Flow, loc: FlowLocalization, teamId: string) {
+  return {
+    ...loc,
+    links: localizationLinks(req, flow, teamId).filter((link) => baseLanguage(link.language) === baseLanguage(loc.language)),
+  };
+}
+
+function localizationScriptFromBody(body: any): ManualScript | undefined {
+  const source = body?.script && typeof body.script === 'object' && !Array.isArray(body.script) ? body.script : {};
+  const manual: ManualScript = {};
+  for (const key of ['opening', 'headline', 'ctaLabel', 'steps', 'screens'] as const) {
+    if (body?.[key] !== undefined) (manual as any)[key] = body[key];
+    else if (source?.[key] !== undefined) (manual as any)[key] = source[key];
+  }
+  return Object.values(manual).some((value) => value !== undefined) ? manual : undefined;
+}
+
+function currentScript(loc: FlowLocalization): ScriptTranslation {
+  return {
+    opening: loc.opening,
+    headline: loc.headline,
+    ctaLabel: loc.ctaLabel,
+    steps: loc.steps || [],
+    screens: loc.screens || [],
+    source: loc.translationSource,
+  };
+}
+
+function saveLocalizations(flow: Flow, localizations: FlowLocalization[], teamId: string): Flow | undefined {
+  return store.updateFlow(flow.id, { localizations }, teamId);
+}
+
+function findLocalizationOr404(req: any, reply: any, teamId: string): { flow: Flow; loc: FlowLocalization; index: number } | null {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) {
+    reply.code(404).send({ error: 'flow not found' });
+    return null;
+  }
+  const localizations = flow.localizations || [];
+  const index = localizations.findIndex((loc) => loc.id === String((req.params as any).locId));
+  if (index === -1) {
+    reply.code(404).send({ error: 'localization not found' });
+    return null;
+  }
+  return { flow, loc: localizations[index], index };
+}
+
+function normalizeLocalizationVoice(teamId: string, value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const id = String(value).trim();
+  if (!id) return undefined;
+  if (!store.getVoiceProfile(id, teamId)) throw new Error('voice profile not found');
+  return id;
+}
+
+app.get('/api/flows/:id/localizations', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const teamId = teamIdFor(req);
+  const tts = ttsInfo();
+  return {
+    localizations: (flow.localizations || []).map((loc) => localizationView(req, flow, loc, teamId)),
+    languages: LOCALIZATION_LANGUAGES,
+    baseLanguage: flow.language,
+    tts: { enabled: Boolean(tts.enabled), languages: tts.languages || [], engines: tts.engines || [] },
+  };
+});
+
+app.post('/api/flows/:id/localizations', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const teamId = teamIdFor(req);
+  const body = (req.body || {}) as any;
+  const language = supportedLanguage(body.language);
+  if (!language) return bad(reply, 'language is not supported');
+  if (baseLanguage(language) === baseLanguage(flow.language)) {
+    return bad(reply, 'That is already the demo base language.');
+  }
+  if ((flow.localizations || []).some((loc) => baseLanguage(loc.language) === baseLanguage(language))) {
+    return reply.code(409).send({ error: 'A localization for this language already exists.' });
+  }
+  try {
+    const voiceProfileId =
+      normalizeLocalizationVoice(teamId, body.voiceProfileId) ||
+      store
+        .listVoiceProfiles(teamId)
+        .find((profile) => baseLanguage(profile.language) === baseLanguage(language) && !profile.consent?.revokedAt)?.id;
+    const manual = localizationScriptFromBody(body);
+    const script = await translateFlowScript(flow, language, teamId, manual);
+    const dir = directionForLanguage(language);
+    let screens = script.screens;
+    const warnings: string[] = [];
+    if (body.screenshots !== false && script.source !== 'source') {
+      const rendered = await generateLocalizedScreenshots(screens, dir);
+      screens = rendered.screens;
+      warnings.push(...rendered.warnings);
+    }
+    const nowIso = new Date().toISOString();
+    let loc: FlowLocalization = {
+      id: randomUUID().slice(0, 8),
+      language,
+      ...(body.label ? { label: String(body.label).trim().slice(0, 80) } : {}),
+      dir,
+      opening: script.opening,
+      headline: script.headline,
+      ctaLabel: script.ctaLabel,
+      steps: script.steps,
+      screens,
+      ...(voiceProfileId ? { voiceProfileId } : {}),
+      translationSource: script.source,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    loc.captionsUrl = await writeLocalizationCaptions(loc);
+    let link: ReturnType<typeof store.createShareLink> | undefined;
+    if (body.createLink !== false) {
+      const opts: { expiresAt?: string; signed?: boolean; language?: string } = { language };
+      try {
+        Object.assign(opts, linkAccessFromBody(body));
+      } catch (err) {
+        return bad(reply, (err as Error).message);
+      }
+      if (opts.signed && !opts.expiresAt) opts.expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      link = store.createShareLink(flow.id, `${flow.name} · ${language}`, teamId, { ...opts, language });
+      loc.linkId = link.id;
+    }
+    const updated = saveLocalizations(flow, [...(flow.localizations || []), loc], teamId);
+    if (!updated) return reply.code(404).send({ error: 'flow not found' });
+    audit(req, 'flow.localization_created', `${flow.name} → ${language} (${script.source})`);
+    return reply.code(201).send({
+      localization: localizationView(req, updated, loc, teamId),
+      link: link ? linkView(req, updated, link) : null,
+      ...(script.source === 'source'
+        ? { warning: 'LLM is not configured; source copy was created. Edit the translated script before publishing.' }
+        : {}),
+      warnings,
+    });
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.patch('/api/flows/:id/localizations/:locId', async (req, reply) => {
+  const owned = findLocalizationOr404(req, reply, teamIdFor(req));
+  if (!owned) return;
+  const teamId = teamIdFor(req);
+  const body = (req.body || {}) as any;
+  try {
+    const voiceProfileId = body.voiceProfileId !== undefined ? normalizeLocalizationVoice(teamId, body.voiceProfileId) : owned.loc.voiceProfileId;
+    const manual = localizationScriptFromBody(body);
+    let script = currentScript(owned.loc);
+    if (manual) script = applyManualScript(owned.flow, manual, currentScript(owned.loc));
+    const next: FlowLocalization = {
+      ...owned.loc,
+      ...(body.label !== undefined ? { ...(String(body.label || '').trim() ? { label: String(body.label).trim().slice(0, 80) } : {}) } : {}),
+      ...(body.label !== undefined && !String(body.label || '').trim() ? { label: undefined } : {}),
+      ...(manual
+        ? {
+            opening: script.opening,
+            headline: script.headline,
+            ctaLabel: script.ctaLabel,
+            steps: script.steps,
+            screens: script.screens,
+            translationSource: 'manual' as const,
+          }
+        : {}),
+      ...(body.voiceProfileId !== undefined ? { voiceProfileId } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    if (next.label === undefined) delete next.label;
+    if (body.voiceProfileId !== undefined && !voiceProfileId) delete next.voiceProfileId;
+    if ((manual || body.screenshots === true) && body.screenshots !== false && next.screens.some((screen) => screen.image)) {
+      const rendered = await generateLocalizedScreenshots(next.screens, next.dir);
+      next.screens = rendered.screens;
+    }
+    next.captionsUrl = (await writeLocalizationCaptions(next)) || next.captionsUrl;
+    const localizations = [...(owned.flow.localizations || [])];
+    localizations[owned.index] = next;
+    const updated = saveLocalizations(owned.flow, localizations, teamId);
+    if (!updated) return reply.code(404).send({ error: 'flow not found' });
+    audit(req, 'flow.localization_updated', `${owned.flow.name} → ${next.language}`);
+    return { localization: localizationView(req, updated, next, teamId) };
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.delete('/api/flows/:id/localizations/:locId', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const owned = findLocalizationOr404(req, reply, teamId);
+  if (!owned) return;
+  const localizations = (owned.flow.localizations || []).filter((loc) => loc.id !== owned.loc.id);
+  const updated = saveLocalizations(owned.flow, localizations, teamId);
+  if (!updated) return reply.code(404).send({ error: 'flow not found' });
+  if (owned.loc.linkId) store.deleteShareLink(owned.loc.linkId, teamId);
+  if (owned.loc.captionsUrl) {
+    try {
+      fs.unlinkSync(path.join(config.dataDir, 'captions', path.basename(owned.loc.captionsUrl)));
+    } catch {
+      /* ignore */
+    }
+  }
+  audit(req, 'flow.localization_deleted', `${owned.flow.name} → ${owned.loc.language}`);
+  return { ok: true };
+});
+
+app.post('/api/flows/:id/localizations/:locId/preview', async (req, reply) => {
+  const owned = findLocalizationOr404(req, reply, teamIdFor(req));
+  if (!owned) return;
+  const body = (req.body || {}) as any;
+  const profile = owned.loc.voiceProfileId ? store.getVoiceProfile(owned.loc.voiceProfileId, teamIdFor(req)) : undefined;
+  const language = owned.loc.language;
+  if (!ttsAvailableFor(language, profile?.id)) {
+    return reply.code(404).send({ error: 'TTS is not available for this language/voice profile. Check local voices or select another profile.' });
+  }
+  const text = String(body.text || owned.loc.opening || owned.flow.opening || '').trim().slice(0, 2000);
+  if (!text) return bad(reply, 'Nothing to preview');
+  try {
+    const audio = await synthesize(applyPronunciations(text, owned.flow.pronunciations), language, profile?.id);
+    if (!audio) return bad(reply, 'Nothing to speak');
+    const buf = fs.readFileSync(audio.file);
+    const localizations = [...(owned.flow.localizations || [])];
+    localizations[owned.index] = {
+      ...owned.loc,
+      ttsReady: true,
+      ttsGeneratedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    saveLocalizations(owned.flow, localizations, teamIdFor(req));
+    return reply
+      .header('Content-Type', 'audio/wav')
+      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Localization-Language', language)
+      .header('X-Localization-Direction', owned.loc.dir)
+      .header('X-TTS-Engine', audio.engine)
+      .header('X-TTS-Voice', profile?.name || audio.voice || language)
+      .header('X-TTS-Duration', String(audio.durationSeconds))
+      .send(buf);
+  } catch (err) {
+    return reply.code(500).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/flows/:id/localizations/:locId/link', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const owned = findLocalizationOr404(req, reply, teamId);
+  if (!owned) return;
+  const body = (req.body || {}) as any;
+  let opts: { expiresAt?: string; signed?: boolean; language?: string };
+  try {
+    opts = linkAccessFromBody(body);
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+  if (opts.signed && !opts.expiresAt) opts.expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  if (opts.expiresAt && new Date(opts.expiresAt).getTime() <= Date.now()) return bad(reply, 'Link expiry must be in the future.');
+  const link = store.createShareLink(
+    owned.flow.id,
+    String(body.name || `${owned.flow.name} · ${owned.loc.language}`).slice(0, 120),
+    teamId,
+    { ...opts, language: owned.loc.language }
+  );
+  const localizations = [...(owned.flow.localizations || [])];
+  localizations[owned.index] = { ...owned.loc, linkId: link.id, updatedAt: new Date().toISOString() };
+  const updated = saveLocalizations(owned.flow, localizations, teamId) || owned.flow;
+  audit(req, 'flow.localization_link_created', `${owned.flow.name} → ${owned.loc.language}`);
+  return reply.code(201).send({ link: linkView(req, updated, link), url: linkView(req, updated, link).url });
+});
+
+app.post('/api/flows/:id/localizations/:locId/video', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const owned = findLocalizationOr404(req, reply, teamId);
+  if (!owned) return;
+  const body = (req.body || {}) as any;
+  try {
+    const job = startVideoExport(owned.flow.id, {
+      formats: body.formats,
+      useCaptions: body.useCaptions,
+      template: body.template,
+      music: body.music,
+      language: owned.loc.language,
+      localizationLanguage: owned.loc.language,
+    });
+    const localizations = [...(owned.flow.localizations || [])];
+    localizations[owned.index] = { ...owned.loc, videoJobId: job.id, updatedAt: new Date().toISOString() };
+    saveLocalizations(owned.flow, localizations, teamId);
+    audit(req, 'flow.localization_video_started', `${owned.flow.name} → ${owned.loc.language}`);
+    return reply.code(202).send({ job: signJob(job) });
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
 });
 
 app.get('/api/handoff/settings', async (req, reply) => {
@@ -7393,6 +7721,15 @@ function serveShowcaseFile(reply: any, name: string) {
 app.get('/showcase', async (_req, reply) => serveShowcaseFile(reply, 'index.html'));
 app.get('/showcase/:name', async (req, reply) => serveShowcaseFile(reply, String((req.params as any).name || '')));
 
+function publicRequestLink(flow: Flow, values: Record<string, any>) {
+  const raw = values?.remona_link || values?.linkCode;
+  if (!raw) return undefined;
+  const link = store.findShareLinkByCode(String(raw));
+  if (!link || link.demoId !== flow.id) return undefined;
+  if (shareLinkProblem(link, { exp: values?.exp, sig: values?.sig })) return undefined;
+  return link;
+}
+
 app.get('/api/d/:key', async (req, reply) => {
   const flow = store.findFlow((req.params as any).key);
   if (!flow || flow.status === 'archived') return reply.code(404).send({ error: 'demo not found' });
@@ -7407,7 +7744,9 @@ app.get('/api/d/:key', async (req, reply) => {
     goal: q.goal || q.brief || q.p_goal,
   });
   const personalization = cleanPersonalization({ ...(stored || {}), ...(fromQuery || {}) });
-  return { flow: publicFlow(flow, undefined, personalization) };
+  const link = publicRequestLink(flow, q);
+  const language = supportedLanguage(q.lang || q.language) || link?.language;
+  return { flow: publicFlow(localizedFlow(flow, language), undefined, personalization) };
 });
 
 app.post('/api/d/:key/sessions', async (req, reply) => {
@@ -7435,11 +7774,14 @@ app.post('/api/d/:key/sessions', async (req, reply) => {
   const personalization = linkRecord && linkRecord.demoId === flow.id
     ? cleanPersonalization({ ...(linkRecord.personalization || {}), ...(requestedPersonalization || {}) })
     : requestedPersonalization;
+  const requestedLanguage =
+    supportedLanguage(body.language) || source.lang || supportedLanguage(source.language) || linkRecord?.language || flow.language;
+  const effectiveFlow = localizedFlow(flow, requestedLanguage);
   const session = store.createSession(flow.id, {
     visitor: body.visitor,
     source,
     page: body.page,
-    language: body.language || flow.language,
+    language: effectiveFlow.language || flow.language,
     team: Boolean(body.team),
     variant: body.variant,
     linkCode,
@@ -7447,7 +7789,7 @@ app.post('/api/d/:key/sessions', async (req, reply) => {
   });
   return reply.code(201).send({
     session: { id: session.id, flowId: session.flowId, variant: session.variant, createdAt: session.createdAt },
-    flow: publicFlow(flow, session.variant, personalization),
+    flow: publicFlow(effectiveFlow, session.variant, personalization),
     wsUrl: `/ws?session=${session.id}`,
     demoUrl: `/d/${flow.slug || flow.token}`,
   });
@@ -7471,6 +7813,7 @@ app.get('/l/:code', async (req, reply) => {
   const target = new URL(`${baseFor(req)}/d/${encodeURIComponent(flow.slug || flow.token)}`);
   target.searchParams.set('utm_source', link.name);
   target.searchParams.set('remona_link', link.code);
+  if (link.language) target.searchParams.set('lang', link.language);
   for (const [k, v] of Object.entries(query)) {
     if (typeof v === 'string' && !target.searchParams.has(k)) target.searchParams.set(k, v);
   }
@@ -7870,6 +8213,13 @@ async function sendMediaFile(
   if (cacheControl) res.header('Cache-Control', cacheControl);
   return res.send(fs.readFileSync(localPath));
 }
+
+app.get('/captions/:name', async (req, reply) => {
+  const name = String((req.params as any).name || '');
+  if (!/^[a-zA-Z0-9_.-]+\.srt$/.test(name)) return reply.code(404).send({ error: 'not found' });
+  const file = path.join(config.dataDir, 'captions', path.basename(name));
+  return sendMediaFile(reply, file, `captions/${path.basename(name)}`, 'text/plain; charset=utf-8', 'public, max-age=3600');
+});
 
 app.post('/api/v1/images', async (req, reply) => {
   if (!authorized(req, reply, 'write')) return;
@@ -9115,8 +9465,9 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
 
   let closedByClient = false;
   let maxTimer: NodeJS.Timeout | null = null;
-  let effectiveFlow = personalizeFlow(variantFlow(flow, session.variant), session.personalization);
-  send({ type: 'state', status: 'starting', flow: publicFlow(flow, session.variant, session.personalization) });
+  const localized = localizedFlow(variantFlow(flow, session.variant), session.language);
+  let effectiveFlow = personalizeFlow(localized, session.personalization);
+  send({ type: 'state', status: 'starting', flow: publicFlow(localized, undefined, session.personalization) });
 
   let leaseReleased = false;
   const releaseLease = async () => {

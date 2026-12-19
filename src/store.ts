@@ -2581,6 +2581,7 @@ export function createShareLink(
   opts: {
     expiresAt?: string;
     signed?: boolean;
+    language?: string;
     personalization?: DemoPersonalization;
     crm?: CrmLinkMeta;
     videoJobId?: string;
@@ -2602,6 +2603,7 @@ export function createShareLink(
     clicks: 0,
     ...(opts.signed ? { signed: true } : {}),
     ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+    ...(opts.language ? { language: String(opts.language).slice(0, 16) } : {}),
     ...(opts.personalization ? { personalization: opts.personalization } : {}),
     ...(opts.crm ? { crm: opts.crm } : {}),
     ...(opts.videoJobId ? { videoJobId: opts.videoJobId } : {}),
@@ -2619,6 +2621,7 @@ export function updateShareLink(
     name?: string;
     expiresAt?: string | null;
     signed?: boolean;
+    language?: string | null;
     personalization?: DemoPersonalization | null;
     crm?: CrmLinkMeta;
     videoJobId?: string;
@@ -2636,6 +2639,10 @@ export function updateShareLink(
   if (patch.signed !== undefined) {
     if (patch.signed) link.signed = true;
     else delete link.signed;
+  }
+  if (patch.language !== undefined) {
+    if (patch.language) link.language = String(patch.language).slice(0, 16);
+    else delete link.language;
   }
   if (patch.personalization !== undefined) {
     if (patch.personalization) link.personalization = patch.personalization;

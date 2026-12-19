@@ -811,7 +811,7 @@ export function Admin() {
   const [connectorBusy, setConnectorBusy] = React.useState(false);
   const [connectorMessage, setConnectorMessage] = React.useState('');
   const [connectorError, setConnectorError] = React.useState('');
-  const [editorTab, setEditorTab] = React.useState<'basics' | 'knowledge' | 'flow' | 'sandbox' | 'screens' | 'video' | 'links'>('basics');
+  const [editorTab, setEditorTab] = React.useState<'basics' | 'knowledge' | 'flow' | 'sandbox' | 'screens' | 'video' | 'links' | 'localizations'>('basics');
   const [recPlan, setRecPlan] = React.useState('');
   const [recCookies, setRecCookies] = React.useState('');
   const [recBusy, setRecBusy] = React.useState(false);
@@ -845,6 +845,19 @@ export function Admin() {
   const [videoJobs, setVideoJobs] = React.useState<any[]>([]);
   const [videoBusy, setVideoBusy] = React.useState(false);
   const [videoError, setVideoError] = React.useState('');
+  const [localizations, setLocalizations] = React.useState<any[]>([]);
+  const [localizationLanguages, setLocalizationLanguages] = React.useState<string[]>(LANGUAGES);
+  const [localizationTts, setLocalizationTts] = React.useState<{ enabled?: boolean; languages?: string[]; engines?: string[] }>({});
+  const [localizationForm, setLocalizationForm] = React.useState({
+    language: 'sr',
+    label: '',
+    voiceProfileId: '',
+    screenshots: true,
+    createLink: true,
+  });
+  const [localizationMessage, setLocalizationMessage] = React.useState('');
+  const [localizationBusy, setLocalizationBusy] = React.useState('');
+  const [localizationDrafts, setLocalizationDrafts] = React.useState<Record<string, any>>({});
 
   // sessions
   const [selectedSession, setSelectedSession] = React.useState<SessionInfo | null>(null);
@@ -2330,6 +2343,203 @@ export function Admin() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editorTab, editingFlow?.id]);
 
+  const reloadLocalizations = React.useCallback(async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/localizations`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const list = Array.isArray(data.localizations) ? data.localizations : [];
+      setLocalizations(list);
+      if (Array.isArray(data.languages) && data.languages.length) setLocalizationLanguages(data.languages);
+      setLocalizationTts(data.tts || {});
+      const drafts: Record<string, any> = {};
+      for (const loc of list) {
+        drafts[loc.id] = {
+          opening: loc.opening || '',
+          headline: loc.headline || '',
+          ctaLabel: loc.ctaLabel || '',
+          stepsText: (loc.steps || []).map((step: any) => step.say || '').join('\n'),
+          screens: (loc.screens || []).map((screen: any) => ({
+            id: screen.id || '',
+            title: screen.title || '',
+            caption: screen.caption || '',
+            text: screen.text || '',
+          })),
+        };
+      }
+      setLocalizationDrafts(drafts);
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (editorTab === 'localizations' && editingFlow) void reloadLocalizations(editingFlow.id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [editorTab, editingFlow?.id]);
+
+  const updateLocalizationDraft = (locId: string, patch: Record<string, any>) => {
+    setLocalizationDrafts((prev) => ({ ...prev, [locId]: { ...(prev[locId] || {}), ...patch } }));
+  };
+
+  const createLocalization = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFlow) return;
+    setLocalizationBusy('create');
+    setLocalizationMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/localizations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: localizationForm.language,
+          label: localizationForm.label.trim() || undefined,
+          voiceProfileId: localizationForm.voiceProfileId || undefined,
+          screenshots: localizationForm.screenshots,
+          createLink: localizationForm.createLink,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await reloadLocalizations(editingFlow.id);
+      setLocalizationForm({ ...localizationForm, label: '' });
+      const sourceLabel = data.localization?.translationSource === 'llm' ? 'translated with AI' : data.localization?.translationSource === 'manual' ? 'manual translation' : 'source copy (edit the script to translate)';
+      setLocalizationMessage(
+        `Localization ${localizationForm.language} created (${sourceLabel})${data.link?.url ? ` · link: ${data.link.url}` : ''}.${data.warning ? ` ${data.warning}` : ''}`
+      );
+      flash('Localization created');
+    } catch (err) {
+      setLocalizationMessage(String((err as Error)?.message || err));
+    } finally {
+      setLocalizationBusy('');
+    }
+  };
+
+  const saveLocalization = async (loc: any) => {
+    if (!editingFlow) return;
+    const draft = localizationDrafts[loc.id];
+    if (!draft) return;
+    setLocalizationBusy(`save:${loc.id}`);
+    setLocalizationMessage('');
+    try {
+      const steps = String(draft.stepsText || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim());
+      while (steps.length && !steps[steps.length - 1]) steps.pop();
+      const screens = (draft.screens || []).map((screen: any, index: number) => ({
+        ...(loc.screens?.[index]?.id ? { id: loc.screens[index].id } : {}),
+        title: screen.title,
+        caption: screen.caption,
+        text: screen.text,
+      }));
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/localizations/${encodeURIComponent(loc.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          opening: draft.opening,
+          headline: draft.headline,
+          ctaLabel: draft.ctaLabel,
+          steps,
+          screens,
+          screenshots: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await reloadLocalizations(editingFlow.id);
+      setLocalizationMessage(`Translations for ${loc.language} saved; captions and localized screenshots refreshed.`);
+      flash('Localization saved');
+    } catch (err) {
+      setLocalizationMessage(String((err as Error)?.message || err));
+    } finally {
+      setLocalizationBusy('');
+    }
+  };
+
+  const previewLocalization = async (loc: any) => {
+    if (!editingFlow) return;
+    setLocalizationMessage(`Creating a TTS preview for ${loc.label || loc.language}…`);
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/localizations/${encodeURIComponent(loc.id)}/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+      setLocalizationMessage(`Playing ${loc.label || loc.language} TTS preview…`);
+    } catch (err) {
+      setLocalizationMessage(String((err as Error)?.message || err));
+    }
+  };
+
+  const createLocalizationLink = async (loc: any) => {
+    if (!editingFlow) return;
+    setLocalizationBusy(`link:${loc.id}`);
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/localizations/${encodeURIComponent(loc.id)}/link`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await reloadLocalizations(editingFlow.id);
+      setLocalizationMessage(`Localized link for ${loc.language}: ${data.url || data.link?.url}`);
+      flash('Localized link created');
+    } catch (err) {
+      setLocalizationMessage(String((err as Error)?.message || err));
+    } finally {
+      setLocalizationBusy('');
+    }
+  };
+
+  const renderLocalizationVideo = async (loc: any) => {
+    if (!editingFlow) return;
+    setLocalizationBusy(`video:${loc.id}`);
+    setLocalizationMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/localizations/${encodeURIComponent(loc.id)}/video`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ useCaptions: true }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await reloadLocalizations(editingFlow.id);
+      setLocalizationMessage(`Localized video job ${data.job?.id || ''} queued (${data.job?.status || 'queued'}).`);
+      flash('Localized video queued');
+    } catch (err) {
+      setLocalizationMessage(String((err as Error)?.message || err));
+    } finally {
+      setLocalizationBusy('');
+    }
+  };
+
+  const deleteLocalization = async (loc: any) => {
+    if (!editingFlow) return;
+    if (!window.confirm(`Delete the ${loc.language} localization, its captions and its link?`)) return;
+    setLocalizationBusy(`delete:${loc.id}`);
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/localizations/${encodeURIComponent(loc.id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await reloadLocalizations(editingFlow.id);
+      setLocalizationMessage('Localization deleted.');
+      flash('Localization deleted');
+    } catch (err) {
+      setLocalizationMessage(String((err as Error)?.message || err));
+    } finally {
+      setLocalizationBusy('');
+    }
+  };
+
   const createVoice = async (e: React.FormEvent) => {
     e.preventDefault();
     setVoiceMessage('');
@@ -2673,6 +2883,9 @@ export function Admin() {
     setBuyerPanelOpenPersona(null);
     setShareLinks([]);
     setKnowledgeUrlsText('');
+    setLocalizations([]);
+    setLocalizationDrafts({});
+    setLocalizationMessage('');
     setSaveError('');
     setEditorTab('basics');
     setView('editor');
@@ -5225,6 +5438,7 @@ export function Admin() {
                     ['screens', 'Screens & hotspots'],
                     ['video', 'Video / ad'],
                     ['links', 'Links & share'],
+                    ['localizations', 'Localization'],
                   ] as const
                 ).map(([id, label]) => (
                   <Tabs.Tab key={id} value={id} className="dash-tab">
@@ -6975,6 +7189,291 @@ export function Admin() {
                       <div className="dash-muted">Save the demo, then create share links.</div>
                     )}
                   </div>
+                </>
+              )}
+              {editorTab === 'localizations' && (
+                <>
+                  <div className="dash-section-head">
+                    <h3>Localization Studio</h3>
+                    <div className="dash-rec-actions">
+                      <button
+                        type="button"
+                        className="dash-btn sm"
+                        onClick={() => editingFlow && void reloadLocalizations(editingFlow.id)}
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                  </div>
+                  <p className="dash-muted small">
+                    One demo, many languages: translated script, TTS preview, captions, localized screenshots, RTL direction and localized links.
+                    Configure an LLM for automatic translation, or create a source draft and edit the script below.
+                  </p>
+                  {editingFlow ? (
+                    <>
+                      <div className="dash-inline-panel loc-create">
+                        <div className="dash-inline-title">New localization</div>
+                        <div className="dash-grid2">
+                          <label className="dash-field">
+                            <span>Language</span>
+                            <select
+                              value={localizationForm.language}
+                              onChange={(e) => setLocalizationForm({ ...localizationForm, language: e.target.value })}
+                            >
+                              {localizationLanguages.map((lang) => (
+                                <option key={lang} value={lang}>{lang}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="dash-field">
+                            <span>Voice profile (optional)</span>
+                            <select
+                              value={localizationForm.voiceProfileId}
+                              onChange={(e) => setLocalizationForm({ ...localizationForm, voiceProfileId: e.target.value })}
+                            >
+                              <option value="">Auto / system default voice</option>
+                              {voiceProfiles.map((p: any) => (
+                                <option key={p.id} value={p.id}>{p.name} · {p.engine} · {p.language}</option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+                        <label className="dash-field">
+                          <span>Label (optional)</span>
+                          <input
+                            value={localizationForm.label}
+                            onChange={(e) => setLocalizationForm({ ...localizationForm, label: e.target.value })}
+                            placeholder="Spanish launch, Arabic Gulf..."
+                          />
+                        </label>
+                        <label className="dash-field checkbox inline">
+                          <input
+                            type="checkbox"
+                            checked={localizationForm.screenshots}
+                            onChange={(e) => setLocalizationForm({ ...localizationForm, screenshots: e.target.checked })}
+                          />
+                          <span>Create localized UI screenshots by overlaying translated titles/captions on each demo screen</span>
+                        </label>
+                        <label className="dash-field checkbox inline">
+                          <input
+                            type="checkbox"
+                            checked={localizationForm.createLink}
+                            onChange={(e) => setLocalizationForm({ ...localizationForm, createLink: e.target.checked })}
+                          />
+                          <span>Create a localized share link automatically</span>
+                        </label>
+                        <div className="dash-hint">
+                          TTS languages: {localizationTts.enabled && localizationTts.languages?.length ? localizationTts.languages.join(', ') : 'not available on this server'}.
+                          Automatic translation uses the configured LLM; without it, the source copy is created as an editable draft.
+                        </div>
+                        <div className="dash-rec-actions">
+                          <button
+                            type="button"
+                            className="dash-btn primary sm"
+                            onClick={(e) => void createLocalization(e)}
+                            disabled={localizationBusy === 'create'}
+                          >
+                            {localizationBusy === 'create' ? 'Creating…' : 'Create localization'}
+                          </button>
+                        </div>
+                      </div>
+                      {localizationMessage && <div className="dash-muted small loc-message">{localizationMessage}</div>}
+                      {localizations.length === 0 ? (
+                        <div className="dash-empty small">No localized variants yet. Add a language above to translate the script and create a localized link.</div>
+                      ) : (
+                        <ul className="loc-list">
+                          {localizations.map((loc: any) => {
+                            const draft = localizationDrafts[loc.id] || {
+                              opening: loc.opening || '',
+                              headline: loc.headline || '',
+                              ctaLabel: loc.ctaLabel || '',
+                              stepsText: (loc.steps || []).map((step: any) => step.say || '').join('\n'),
+                              screens: (loc.screens || []).map((screen: any) => ({
+                                id: screen.id || '',
+                                title: screen.title || '',
+                                caption: screen.caption || '',
+                                text: screen.text || '',
+                              })),
+                            };
+                            const busy = Boolean(localizationBusy) && localizationBusy.endsWith(`:${loc.id}`);
+                            const shots = (loc.screens || []).filter((screen: any) => screen.image).slice(0, 4);
+                            return (
+                              <li key={loc.id} className="loc-card">
+                                <div className="loc-head">
+                                  <div>
+                                    <strong>{loc.label || loc.language}</strong>{' '}
+                                    <span className="dash-badge subtle">{loc.language}</span>{' '}
+                                    {loc.dir === 'rtl' && <span className="dash-badge subtle">RTL</span>}{' '}
+                                    <span className="dash-badge subtle">{loc.translationSource}</span>{' '}
+                                    {loc.ttsReady && <span className="dash-badge subtle ok">TTS ready</span>}
+                                  </div>
+                                  <div className="dash-rec-actions">
+                                    <button
+                                      type="button"
+                                      className="dash-btn sm"
+                                      onClick={() => void previewLocalization(loc)}
+                                      disabled={busy}
+                                    >
+                                      Preview TTS
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="dash-btn sm"
+                                      onClick={() => void renderLocalizationVideo(loc)}
+                                      disabled={busy}
+                                    >
+                                      Render video
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="dash-btn sm danger"
+                                      onClick={() => void deleteLocalization(loc)}
+                                      disabled={busy}
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </div>
+                                <div className="loc-links">
+                                  {(loc.links || []).map((link: any) => (
+                                    <span className="loc-link-row" key={link.id}>
+                                      <button
+                                        type="button"
+                                        className="dash-btn sm"
+                                        onClick={() => void copy(link.url || `${origin}/l/${link.code}`, 'Localized link copied')}
+                                      >
+                                        Copy link
+                                      </button>
+                                      <a className="dash-btn sm" href={link.url || `${origin}/l/${link.code}`} target="_blank" rel="noreferrer">
+                                        Open
+                                      </a>
+                                    </span>
+                                  ))}
+                                  <button
+                                    type="button"
+                                    className="dash-btn sm"
+                                    onClick={() => void createLocalizationLink(loc)}
+                                    disabled={busy}
+                                  >
+                                    New link
+                                  </button>
+                                  {loc.captionsUrl && (
+                                    <a className="dash-btn sm" href={loc.captionsUrl} target="_blank" rel="noreferrer">
+                                      SRT captions
+                                    </a>
+                                  )}
+                                  {loc.videoJobId && <span className="dash-muted small">Video job {loc.videoJobId}</span>}
+                                </div>
+                                {shots.length > 0 && (
+                                  <div className="loc-thumbs">
+                                    {shots.map((screen: any, index: number) => (
+                                      <a key={index} href={screen.image} target="_blank" rel="noreferrer">
+                                        <img src={screen.image} alt={screen.title || `Localized screen ${index + 1}`} />
+                                      </a>
+                                    ))}
+                                  </div>
+                                )}
+                                <details className="loc-editor">
+                                  <summary className="dash-muted small">
+                                    Edit translated script and screens ({loc.translationSource})
+                                  </summary>
+                                  <div className="dash-grid2" style={{ marginTop: 10 }}>
+                                    <label className="dash-field">
+                                      <span>Opening</span>
+                                      <textarea
+                                        rows={3}
+                                        value={draft.opening}
+                                        onChange={(e) => updateLocalizationDraft(loc.id, { opening: e.target.value })}
+                                      />
+                                    </label>
+                                    <label className="dash-field">
+                                      <span>Headline</span>
+                                      <textarea
+                                        rows={3}
+                                        value={draft.headline}
+                                        onChange={(e) => updateLocalizationDraft(loc.id, { headline: e.target.value })}
+                                      />
+                                    </label>
+                                  </div>
+                                  <label className="dash-field">
+                                    <span>CTA label</span>
+                                    <input
+                                      value={draft.ctaLabel}
+                                      onChange={(e) => updateLocalizationDraft(loc.id, { ctaLabel: e.target.value })}
+                                    />
+                                  </label>
+                                  <label className="dash-field">
+                                    <span>Script steps (one spoken line per step)</span>
+                                    <textarea
+                                      rows={5}
+                                      value={draft.stepsText}
+                                      onChange={(e) => updateLocalizationDraft(loc.id, { stepsText: e.target.value })}
+                                    />
+                                  </label>
+                                  {(draft.screens || []).map((screen: any, index: number) => (
+                                    <div className="loc-screen-edit" key={index}>
+                                      <div className="dash-muted small">
+                                        Screen {index + 1}
+                                        {loc.screens?.[index]?.id ? ` · ${loc.screens[index].id}` : ''}
+                                      </div>
+                                      <div className="dash-grid2">
+                                        <label className="dash-field">
+                                          <span>Title</span>
+                                          <input
+                                            value={screen.title}
+                                            onChange={(e) => {
+                                              const next = [...(draft.screens || [])];
+                                              next[index] = { ...next[index], title: e.target.value };
+                                              updateLocalizationDraft(loc.id, { screens: next });
+                                            }}
+                                          />
+                                        </label>
+                                        <label className="dash-field">
+                                          <span>Caption</span>
+                                          <input
+                                            value={screen.caption}
+                                            onChange={(e) => {
+                                              const next = [...(draft.screens || [])];
+                                              next[index] = { ...next[index], caption: e.target.value };
+                                              updateLocalizationDraft(loc.id, { screens: next });
+                                            }}
+                                          />
+                                        </label>
+                                      </div>
+                                      <label className="dash-field">
+                                        <span>Screen notes / narration</span>
+                                        <textarea
+                                          rows={2}
+                                          value={screen.text}
+                                          onChange={(e) => {
+                                            const next = [...(draft.screens || [])];
+                                            next[index] = { ...next[index], text: e.target.value };
+                                            updateLocalizationDraft(loc.id, { screens: next });
+                                          }}
+                                        />
+                                      </label>
+                                    </div>
+                                  ))}
+                                  <div className="dash-rec-actions">
+                                    <button
+                                      type="button"
+                                      className="dash-btn sm primary"
+                                      onClick={() => void saveLocalization(loc)}
+                                      disabled={busy}
+                                    >
+                                      {busy ? 'Saving…' : 'Save translations'}
+                                    </button>
+                                  </div>
+                                </details>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
+                    </>
+                  ) : (
+                    <div className="dash-muted small">Save the demo first, then add localized variants.</div>
+                  )}
                 </>
               )}
             </form>

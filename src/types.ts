@@ -440,6 +440,8 @@ export type Flow = {
   steps: FlowStep[];
   /** Optional branching paths / tasks shown on the demo start screen. */
   branches?: DemoBranch[];
+  /** Localized script, TTS voice, captions and screenshot variants per language. */
+  localizations?: FlowLocalization[];
   mode: FlowMode;
   status: FlowStatus;
   sandbox: SandboxSettings;
@@ -511,6 +513,40 @@ export type FlowAb = {
   winnerReason?: string;
   /** Sessions before this timestamp are ignored when evaluating this experiment. */
   startedAt?: string;
+};
+
+export type LocalizationTranslationSource = 'llm' | 'manual' | 'source';
+
+export type FlowLocalizationScreen = {
+  id?: string;
+  title?: string;
+  caption?: string;
+  text?: string;
+  image?: string;
+  url?: string;
+  hotspots?: ScreenHotspot[];
+};
+
+/** One localized variant of a demo: translated script, voice, captions, screenshots and a link. */
+export type FlowLocalization = {
+  id: string;
+  language: string;
+  label?: string;
+  dir: 'ltr' | 'rtl';
+  opening: string;
+  headline: string;
+  ctaLabel: string;
+  steps: FlowStep[];
+  screens: FlowLocalizationScreen[];
+  voiceProfileId?: string;
+  translationSource: LocalizationTranslationSource;
+  captionsUrl?: string;
+  ttsReady?: boolean;
+  ttsGeneratedAt?: string;
+  videoJobId?: string;
+  linkId?: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 /** A selectable branching path or task on the demo start screen. */
@@ -1148,6 +1184,8 @@ export type ShareLink = {
   expiresAt?: string;
   /** Require a valid HMAC exp/sig signature on /l/<code> and session creation. */
   signed?: boolean;
+  /** Localized demo language selected by this link (e.g. es, sr, ar). */
+  language?: string;
   /** Buyer context stored server-side so private details never appear in the URL. */
   personalization?: DemoPersonalization;
   /** Present when the link was created automatically from a CRM event. */
