@@ -183,7 +183,7 @@ test('Meeting bot engagement: chat message, TTS microphone greeting and screen s
   try {
     await waitHealth(base);
     const health = await (await fetch(`${base}/api/health`)).json();
-    assert.deepEqual(health.meetingBot.features, { chat: true, audio: true, screenShare: true });
+    assert.deepEqual(health.meetingBot.features, { chat: true, audio: true, screenShare: true, transcribe: true });
 
     const flowRes = await fetch(`${base}/api/flows`, {
       method: 'POST',
