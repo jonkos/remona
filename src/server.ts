@@ -64,8 +64,18 @@ import {
   synthesize,
   ttsAvailableFor,
   ttsInfo,
+  wavDurationSeconds,
 } from './tts.js';
-import type { ApiKey, Deal, DealStage, DemoPersonalization, Finding, Flow, FlowAb, LeadRoutingSettings, LinkCard, Meeting, ReportFrequency, SandboxLease, SandboxSettings, Session, SessionAlert, Team, TeamBranding, TeamReporting, User, UserRole, VisitorInfo } from './types.js';
+import {
+  BRAND_VOICE_TEMPLATES,
+  SUPPORTED_LANGUAGES,
+  normalizePronunciations,
+  normalizeVariants,
+  resolveBrandVoiceVariant,
+  sampleQualityFor,
+  supportedLanguage,
+} from './voice-studio.js';
+import type { ApiKey, Deal, DealStage, DemoPersonalization, Finding, Flow, FlowAb, LeadRoutingSettings, LinkCard, Meeting, ReportFrequency, SandboxLease, Pronunciation, SandboxSettings, Session, SessionAlert, Team, TeamBranding, TeamReporting, User, UserRole, VisitorInfo } from './types.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 await app.register(fastifyWebsocket);
@@ -4333,6 +4343,8 @@ app.post('/api/voices', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply) => 
   let rvcIndex: string | undefined;
   let baseVoice: string | undefined;
   let rvcPitch: number | undefined;
+  let sampleDurationSeconds: number | undefined;
+  let sampleQuality: 'short' | 'ideal' | 'long' | undefined;
   const writtenFiles: string[] = [];
   try {
     if (engine === 'zipvoice') {
@@ -4340,6 +4352,8 @@ app.post('/api/voices', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply) => 
       const referenceText = String(body.referenceText || '').trim();
       if (!referenceText) return bad(reply, 'referenceText (exact transcript) is required for zipvoice');
       const wav = decodeReferenceAudio(String(body.audio));
+      sampleDurationSeconds = Math.round(wavDurationSeconds(wav) * 10) / 10;
+      sampleQuality = sampleQualityFor(sampleDurationSeconds);
       fs.mkdirSync(config.tts.voicesDir, { recursive: true });
       const filename = `voice-${randomBytes(8).toString('hex')}.wav`;
       fs.writeFileSync(path.join(config.tts.voicesDir, filename), wav);
@@ -4375,6 +4389,8 @@ app.post('/api/voices', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply) => 
       rvcIndex,
       baseVoice,
       rvcPitch,
+      sampleDurationSeconds,
+      sampleQuality,
       description: body.description ? String(body.description) : undefined,
       ...(needsConsent
         ? {
@@ -4410,11 +4426,15 @@ app.patch('/api/voices/:id', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply
   let referenceAudio = existing.referenceAudio;
   let rvcModel = existing.rvcModel;
   let rvcIndex = existing.rvcIndex;
+  let sampleDurationSeconds = existing.sampleDurationSeconds;
+  let sampleQuality = existing.sampleQuality;
   const oldFiles: string[] = [];
   const newFiles: string[] = [];
   try {
     if (body.audio) {
       const wav = decodeReferenceAudio(String(body.audio));
+      sampleDurationSeconds = Math.round(wavDurationSeconds(wav) * 10) / 10;
+      sampleQuality = sampleQualityFor(sampleDurationSeconds);
       fs.mkdirSync(config.tts.voicesDir, { recursive: true });
       const filename = `voice-${randomBytes(8).toString('hex')}.wav`;
       newFiles.push(path.join(config.tts.voicesDir, filename));
@@ -4456,6 +4476,8 @@ app.patch('/api/voices/:id', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply
       ...(referenceAudio !== existing.referenceAudio ? { referenceAudio } : {}),
       ...(rvcModel !== existing.rvcModel ? { rvcModel } : {}),
       ...(rvcIndex !== existing.rvcIndex ? { rvcIndex } : {}),
+      ...(sampleDurationSeconds !== existing.sampleDurationSeconds ? { sampleDurationSeconds } : {}),
+      ...(sampleQuality !== existing.sampleQuality ? { sampleQuality } : {}),
     }, teamIdFor(req));
     const removedFiles: string[] = [];
     for (const oldFile of oldFiles) {
@@ -4505,6 +4527,193 @@ app.post('/api/voices/:id/consent/revoke', async (req, reply) => {
   if (!profile) return reply.code(404).send({ error: 'voice profile not found' });
   audit(req, 'voice.consent_revoked', profile.name);
   return { profile };
+});
+
+/* ------------------------------ Voice Studio / brand voices ------------------------------ */
+
+function brandVoicePronunciationsFrom(body: any): Pronunciation[] | undefined {
+  let raw = body?.pronunciations;
+  if (raw === undefined && typeof body?.pronunciationsText === 'string') {
+    raw = String(body.pronunciationsText)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const index = line.indexOf('=');
+        if (index < 0) throw new Error('Each pronunciation line must use: written = spoken');
+        return { from: line.slice(0, index).trim(), to: line.slice(index + 1).trim() };
+      });
+  }
+  if (raw === undefined) return undefined;
+  return normalizePronunciations(raw, { strict: true });
+}
+
+function validateBrandVoiceProfiles(teamId: string, voiceProfileId: string | undefined, variants: Array<{ voiceProfileId?: string }>): void {
+  if (voiceProfileId && !store.getVoiceProfile(voiceProfileId, teamId)) throw new Error('voice profile not found');
+  for (const variant of variants) {
+    if (variant.voiceProfileId && !store.getVoiceProfile(variant.voiceProfileId, teamId)) {
+      throw new Error('variant voice profile not found');
+    }
+  }
+}
+
+app.get('/api/brand-voices', async (req) => {
+  const teamId = teamIdFor(req);
+  return {
+    voices: store.listBrandVoices(teamId),
+    templates: BRAND_VOICE_TEMPLATES,
+    languages: SUPPORTED_LANGUAGES,
+  };
+});
+
+app.get('/api/brand-voices/:id', async (req, reply) => {
+  const voice = store.getBrandVoice(teamIdFor(req), String((req.params as any).id));
+  if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+  return { voice };
+});
+
+app.post('/api/brand-voices', async (req, reply) => {
+  const body = (req.body || {}) as any;
+  const teamId = teamIdFor(req);
+  const name = String(body.name || '').trim();
+  if (!name) return bad(reply, 'name is required');
+  const language = supportedLanguage(body.language || 'en');
+  if (!language) return bad(reply, 'language is not supported');
+  const voiceProfileId = body.voiceProfileId ? String(body.voiceProfileId).trim() : undefined;
+  try {
+    const variants = normalizeVariants(body.variants || [], { strict: true });
+    validateBrandVoiceProfiles(teamId, voiceProfileId, variants);
+    const pronunciations = brandVoicePronunciationsFrom(body) || [];
+    const voice = store.createBrandVoice(teamId, {
+      name,
+      language,
+      voiceProfileId,
+      variants,
+      pronunciations,
+      description: body.description ? String(body.description) : undefined,
+      tone: body.tone ? String(body.tone) : undefined,
+      sampleText: body.sampleText ? String(body.sampleText) : undefined,
+    });
+    if (!voice) return reply.code(404).send({ error: 'team not found' });
+    audit(req, 'brand_voice.created', `${voice.name} · ${voice.language} · ${pronunciations.length} pronunciation(s) · ${variants.length} variant(s)`);
+    return reply.code(201).send({ voice, templates: BRAND_VOICE_TEMPLATES });
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.patch('/api/brand-voices/:id', async (req, reply) => {
+  const body = (req.body || {}) as any;
+  const teamId = teamIdFor(req);
+  const existing = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!existing) return reply.code(404).send({ error: 'brand voice preset not found' });
+  try {
+    let language: string | undefined;
+    if (body.language !== undefined) {
+      language = supportedLanguage(body.language) || undefined;
+      if (!language) return bad(reply, 'language is not supported');
+    }
+    const voiceProfileId = body.voiceProfileId !== undefined ? String(body.voiceProfileId || '').trim() : undefined;
+    const variants = body.variants !== undefined ? normalizeVariants(body.variants, { strict: true }) : undefined;
+    validateBrandVoiceProfiles(teamId, voiceProfileId || undefined, variants || []);
+    const pronunciations = body.pronunciations !== undefined || body.pronunciationsText !== undefined ? brandVoicePronunciationsFrom(body) || [] : undefined;
+    if (body.name !== undefined && !String(body.name || '').trim()) return bad(reply, 'name is required');
+    const voice = store.updateBrandVoice(teamId, existing.id, {
+      ...(body.name !== undefined ? { name: String(body.name) } : {}),
+      ...(body.description !== undefined ? { description: String(body.description || '') } : {}),
+      ...(language !== undefined ? { language } : {}),
+      ...(voiceProfileId !== undefined ? { voiceProfileId: voiceProfileId || null } : {}),
+      ...(body.tone !== undefined ? { tone: String(body.tone || '') } : {}),
+      ...(body.sampleText !== undefined ? { sampleText: String(body.sampleText || '') } : {}),
+      ...(pronunciations !== undefined ? { pronunciations } : {}),
+      ...(variants !== undefined ? { variants } : {}),
+    });
+    if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+    audit(req, 'brand_voice.updated', voice.name);
+    return { voice };
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.delete('/api/brand-voices/:id', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const existing = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!existing) return reply.code(404).send({ error: 'brand voice preset not found' });
+  store.deleteBrandVoice(teamId, existing.id);
+  audit(req, 'brand_voice.deleted', existing.name);
+  return { ok: true };
+});
+
+app.post('/api/brand-voices/:id/preview', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const voice = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+  const body = (req.body || {}) as any;
+  const requested = supportedLanguage(body.language) || voice.language;
+  const resolved = resolveBrandVoiceVariant(voice, requested);
+  const profile = resolved.voiceProfileId ? store.getVoiceProfile(resolved.voiceProfileId, teamId) : undefined;
+  if (resolved.voiceProfileId && !profile) return bad(reply, 'variant voice profile not found');
+  const text = String(body.text || voice.sampleText || 'Hello, this is a short preview of our brand voice.').trim().slice(0, 1000);
+  if (!text) return bad(reply, 'text is required');
+  if (!ttsAvailableFor(resolved.language, profile?.id)) {
+    return reply.code(404).send({ error: 'TTS is not available for this language/voice profile. Check local voices or select another profile.' });
+  }
+  try {
+    const audio = await synthesize(applyPronunciations(text, voice.pronunciations), resolved.language, profile?.id);
+    if (!audio) return bad(reply, 'Nothing to speak');
+    const buf = fs.readFileSync(audio.file);
+    return reply
+      .header('Content-Type', 'audio/wav')
+      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Brand-Voice', voice.name)
+      .header('X-Brand-Voice-Language', resolved.language)
+      .header('X-TTS-Engine', audio.engine)
+      .header('X-TTS-Voice', profile?.name || audio.voice || voice.name)
+      .header('X-TTS-Duration', String(audio.durationSeconds))
+      .send(buf);
+  } catch (err) {
+    return reply.code(500).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/brand-voices/:id/apply', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const voice = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+  const body = (req.body || {}) as any;
+  const flow = teamFlow(req, String(body.flowId || ''));
+  if (!flow) return reply.code(404).send({ error: 'demo not found' });
+  const requested = supportedLanguage(body.language) || supportedLanguage(flow.language) || voice.language;
+  const resolved = resolveBrandVoiceVariant(voice, requested);
+  const profile = resolved.voiceProfileId ? store.getVoiceProfile(resolved.voiceProfileId, teamId) : undefined;
+  if (resolved.voiceProfileId && !profile) {
+    return bad(reply, 'variant voice profile not found');
+  }
+  if (profile?.consent?.revokedAt) {
+    return reply.code(409).send({ error: 'This voice profile consent was revoked; pick another voice before applying the brand voice.' });
+  }
+  const updated = store.updateFlow(
+    flow.id,
+    {
+      language: resolved.language,
+      voiceProfileId: resolved.voiceProfileId,
+      pronunciations: voice.pronunciations.map((p) => ({ ...p })),
+    },
+    teamId
+  );
+  if (!updated) return reply.code(404).send({ error: 'demo not found' });
+  audit(req, 'brand_voice.applied', `${voice.name} → ${updated.name} (${resolved.language})`);
+  return {
+    ok: true,
+    voice,
+    applied: {
+      language: resolved.language,
+      voiceProfileId: resolved.voiceProfileId || null,
+      pronunciations: voice.pronunciations,
+    },
+    flow: updated,
+  };
 });
 
 app.get('/audio/:name', async (req, reply) => {

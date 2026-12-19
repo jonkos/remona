@@ -12,6 +12,7 @@ import type {
   ChangeRequest,
   CrmContext,
   CrmDelivery,
+  BrandVoice,
   FlowForkSource,
   FlowMarketplace,
   GoldenQuestion,
@@ -57,6 +58,7 @@ import { planOf } from './plans.js';
 import { normalizeLeadRouting } from './routing.js';
 import { normalizeGoldenQuestions } from './evals.js';
 import { invitableRole, normalizeRole } from './roles.js';
+import { normalizePronunciations, normalizeVariants, supportedLanguage } from './voice-studio.js';
 
 type Db = {
   flows: Flow[];
@@ -496,6 +498,36 @@ function normalizeMeetingBotActions(raw: any): MeetingBotActions | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function normalizeBrandVoices(raw: any): BrandVoice[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: BrandVoice[] = [];
+  for (const item of raw.slice(0, 50)) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 80);
+    if (!name) continue;
+    const language = supportedLanguage(item.language) || 'en';
+    const voiceProfileId = String(item.voiceProfileId || '').trim().slice(0, 120);
+    const description = String(item.description || '').trim().slice(0, 400);
+    const tone = String(item.tone || '').trim().slice(0, 160);
+    const sampleText = String(item.sampleText || '').trim().slice(0, 600);
+    out.push({
+      id: String(item.id || randomUUID().slice(0, 8)),
+      teamId: String(item.teamId || DEFAULT_TEAM_ID),
+      name,
+      language,
+      ...(voiceProfileId ? { voiceProfileId } : {}),
+      ...(description ? { description } : {}),
+      ...(tone ? { tone } : {}),
+      ...(sampleText ? { sampleText } : {}),
+      pronunciations: normalizePronunciations(item.pronunciations || []),
+      variants: normalizeVariants(item.variants || []),
+      createdAt: String(item.createdAt || now()),
+      updatedAt: String(item.updatedAt || item.createdAt || now()),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
 function normalizeTeam(raw: any): Team | null {
   if (!raw || !raw.id) return null;
   const plan = planOf(raw.plan).id;
@@ -504,6 +536,7 @@ function normalizeTeam(raw: any): Team | null {
   const leadRouting = normalizeLeadRouting(raw.leadRouting);
   const customDomains = normalizeCustomDomains(raw.customDomains);
   const reporting = normalizeReporting(raw.reporting);
+  const brandVoices = normalizeBrandVoices(raw.brandVoices);
   const marketplaceAuthor = normalizeMarketplaceAuthor(raw.marketplaceAuthor);
   const metering =
     raw.metering && typeof raw.metering === 'object' && raw.metering.periodStart
@@ -579,6 +612,7 @@ function normalizeTeam(raw: any): Team | null {
     ...(leadRouting ? { leadRouting } : {}),
     ...(customDomains ? { customDomains } : {}),
     ...(reporting ? { reporting } : {}),
+    ...(brandVoices ? { brandVoices } : {}),
     ...(marketplaceAuthor ? { marketplaceAuthor } : {}),
     ...(raw.dataRetentionDays !== undefined && Number.isFinite(Number(raw.dataRetentionDays)) ? { dataRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(raw.dataRetentionDays)))) } : {}),
     createdAt: raw.createdAt || now(),
@@ -1246,6 +1280,10 @@ function load(): Db {
           ...(v.rvcIndex ? { rvcIndex: String(v.rvcIndex) } : {}),
           ...(v.baseVoice ? { baseVoice: String(v.baseVoice) } : {}),
           ...(v.rvcPitch !== undefined ? { rvcPitch: Number(v.rvcPitch) } : {}),
+          ...(Number.isFinite(Number(v.sampleDurationSeconds)) && Number(v.sampleDurationSeconds) > 0
+            ? { sampleDurationSeconds: Math.round(Number(v.sampleDurationSeconds) * 10) / 10 }
+            : {}),
+          ...(['short', 'ideal', 'long'].includes(String(v.sampleQuality)) ? { sampleQuality: v.sampleQuality } : {}),
           ...(v.description ? { description: String(v.description) } : {}),
           ...(v.consent && typeof v.consent === 'object'
             ? {
@@ -2641,6 +2679,8 @@ export function createVoiceProfile(input: {
   rvcIndex?: string;
   baseVoice?: string;
   rvcPitch?: number;
+  sampleDurationSeconds?: number;
+  sampleQuality?: VoiceProfile['sampleQuality'];
   description?: string;
   consent?: VoiceProfile['consent'];
   teamId?: string;
@@ -2660,6 +2700,10 @@ export function createVoiceProfile(input: {
     ...(input.rvcIndex ? { rvcIndex: String(input.rvcIndex) } : {}),
     ...(input.baseVoice ? { baseVoice: String(input.baseVoice).slice(0, 60) } : {}),
     ...(input.rvcPitch !== undefined ? { rvcPitch: Math.max(-24, Math.min(24, Number(input.rvcPitch) || 0)) } : {}),
+    ...(input.sampleDurationSeconds !== undefined && Number.isFinite(Number(input.sampleDurationSeconds)) && Number(input.sampleDurationSeconds) > 0
+      ? { sampleDurationSeconds: Math.round(Number(input.sampleDurationSeconds) * 10) / 10 }
+      : {}),
+    ...(input.sampleQuality ? { sampleQuality: input.sampleQuality } : {}),
     ...(input.description ? { description: String(input.description).slice(0, 400) } : {}),
     ...(input.consent ? { consent: input.consent } : {}),
     createdAt: nowIso,
@@ -2675,7 +2719,7 @@ export function updateVoiceProfile(
   patch: Partial<
     Pick<
       VoiceProfile,
-      'name' | 'engine' | 'language' | 'voice' | 'referenceAudio' | 'referenceText' | 'rvcModel' | 'rvcIndex' | 'baseVoice' | 'rvcPitch' | 'description'
+      'name' | 'engine' | 'language' | 'voice' | 'referenceAudio' | 'referenceText' | 'rvcModel' | 'rvcIndex' | 'baseVoice' | 'rvcPitch' | 'sampleDurationSeconds' | 'sampleQuality' | 'description'
     >
   >,
   teamId?: string
@@ -2691,6 +2735,15 @@ export function updateVoiceProfile(
     }
   }
   if (patch.rvcPitch !== undefined) profile.rvcPitch = Math.max(-24, Math.min(24, Number(patch.rvcPitch) || 0));
+  if (patch.sampleDurationSeconds !== undefined) {
+    const seconds = Number(patch.sampleDurationSeconds);
+    if (Number.isFinite(seconds) && seconds > 0) profile.sampleDurationSeconds = Math.round(seconds * 10) / 10;
+    else delete profile.sampleDurationSeconds;
+  }
+  if (patch.sampleQuality !== undefined) {
+    if (['short', 'ideal', 'long'].includes(String(patch.sampleQuality))) profile.sampleQuality = patch.sampleQuality;
+    else delete profile.sampleQuality;
+  }
   if (patch.engine && ['kokoro', 'piper', 'zipvoice', 'rvc'].includes(patch.engine)) profile.engine = patch.engine;
   profile.updatedAt = now();
   save();
@@ -2721,11 +2774,127 @@ export function deleteVoiceProfile(id: string, teamId?: string): boolean {
   for (const flow of d.flows) {
     if (flow.voiceProfileId === id) delete flow.voiceProfileId;
   }
+  for (const team of d.teams) {
+    for (const voice of team.brandVoices || []) {
+      if (voice.voiceProfileId === id) delete voice.voiceProfileId;
+      if (voice.variants.some((variant) => variant.voiceProfileId === id)) {
+        voice.variants = voice.variants.filter((variant) => variant.voiceProfileId !== id);
+        voice.updatedAt = now();
+      }
+    }
+  }
   save();
   return true;
 }
 
-/* ---------------- users, teams, auth ---------------- */
+/* ---------------- brand voice presets ---------------- */
+
+export function listBrandVoices(teamId: string): BrandVoice[] {
+  const team = load().teams.find((t) => t.id === teamId);
+  return [...(team?.brandVoices || [])].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getBrandVoice(teamId: string, id: string): BrandVoice | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  return (team?.brandVoices || []).find((voice) => voice.id === id);
+}
+
+export function createBrandVoice(
+  teamId: string,
+  input: {
+    name: string;
+    description?: string;
+    language: string;
+    voiceProfileId?: string;
+    tone?: string;
+    sampleText?: string;
+    pronunciations?: unknown;
+    variants?: unknown;
+  }
+): BrandVoice | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team) return undefined;
+  const nowIso = now();
+  const voice: BrandVoice = {
+    id: randomUUID().slice(0, 8),
+    teamId,
+    name: String(input.name || 'Brand voice').trim().slice(0, 80) || 'Brand voice',
+    language: supportedLanguage(input.language) || 'en',
+    ...(input.voiceProfileId ? { voiceProfileId: String(input.voiceProfileId).slice(0, 120) } : {}),
+    ...(input.description ? { description: String(input.description).trim().slice(0, 400) } : {}),
+    ...(input.tone ? { tone: String(input.tone).trim().slice(0, 160) } : {}),
+    ...(input.sampleText ? { sampleText: String(input.sampleText).trim().slice(0, 600) } : {}),
+    pronunciations: normalizePronunciations(input.pronunciations || []),
+    variants: normalizeVariants(input.variants || []),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  team.brandVoices = [...(team.brandVoices || []), voice].slice(-50);
+  save();
+  return voice;
+}
+
+export function updateBrandVoice(
+  teamId: string,
+  id: string,
+  patch: {
+    name?: string;
+    description?: string;
+    language?: string;
+    voiceProfileId?: string | null;
+    tone?: string;
+    sampleText?: string;
+    pronunciations?: unknown;
+    variants?: unknown;
+  }
+): BrandVoice | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  const voice = team?.brandVoices?.find((item) => item.id === id);
+  if (!team || !voice) return undefined;
+  if (patch.name !== undefined) voice.name = String(patch.name || '').trim().slice(0, 80) || voice.name;
+  if (patch.description !== undefined) {
+    const value = String(patch.description || '').trim().slice(0, 400);
+    if (value) voice.description = value;
+    else delete voice.description;
+  }
+  if (patch.language !== undefined) {
+    const language = supportedLanguage(patch.language);
+    if (language) voice.language = language;
+  }
+  if (patch.voiceProfileId !== undefined) {
+    const value = String(patch.voiceProfileId || '').trim().slice(0, 120);
+    if (value) voice.voiceProfileId = value;
+    else delete voice.voiceProfileId;
+  }
+  if (patch.tone !== undefined) {
+    const value = String(patch.tone || '').trim().slice(0, 160);
+    if (value) voice.tone = value;
+    else delete voice.tone;
+  }
+  if (patch.sampleText !== undefined) {
+    const value = String(patch.sampleText || '').trim().slice(0, 600);
+    if (value) voice.sampleText = value;
+    else delete voice.sampleText;
+  }
+  if (patch.pronunciations !== undefined) voice.pronunciations = normalizePronunciations(patch.pronunciations);
+  if (patch.variants !== undefined) voice.variants = normalizeVariants(patch.variants);
+  voice.updatedAt = now();
+  save();
+  return voice;
+}
+
+export function deleteBrandVoice(teamId: string, id: string): boolean {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team?.brandVoices) return false;
+  const index = team.brandVoices.findIndex((item) => item.id === id);
+  if (index === -1) return false;
+  team.brandVoices.splice(index, 1);
+  if (!team.brandVoices.length) delete team.brandVoices;
+  save();
+  return true;
+}
+
+/* ---------------- users, teams, auth ---------------- *//* ---------------- users, teams, auth ---------------- */
 
 export function createTeam(name: string, plan = 'free'): Team {
   const d = load();
@@ -2862,6 +3031,11 @@ export function updateTeam(id: string, patch: Partial<Team>): Team | undefined {
     const reporting = normalizeReporting(patch.reporting, team.reporting);
     if (reporting) team.reporting = reporting;
     else delete team.reporting;
+  }
+  if (patch.brandVoices !== undefined) {
+    const brandVoices = normalizeBrandVoices(patch.brandVoices);
+    if (brandVoices) team.brandVoices = brandVoices;
+    else delete team.brandVoices;
   }
   if (patch.marketplaceAuthor !== undefined) {
     const author = normalizeMarketplaceAuthor(patch.marketplaceAuthor, team.marketplaceAuthor);

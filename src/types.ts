@@ -128,6 +128,8 @@ export type ScreenDriftReport = {
   results: ScreenDriftResult[];
 };
 
+export type VoiceSampleQuality = 'short' | 'ideal' | 'long';
+
 export type VoiceProfile = {
   id: string;
   teamId: string;
@@ -147,6 +149,10 @@ export type VoiceProfile = {
   baseVoice?: string;
   /** RVC pitch shift in semitones. */
   rvcPitch?: number;
+  /** Measured length of the uploaded reference sample (ZipVoice). */
+  sampleDurationSeconds?: number;
+  /** Short (<30 s), ideal (30–60 s) or long (>60 s) reference sample. */
+  sampleQuality?: VoiceSampleQuality;
   /** Consent record for cloned voices (ZipVoice / RVC). */
   consent?: {
     confirmed: boolean;
@@ -159,6 +165,41 @@ export type VoiceProfile = {
   description?: string;
   createdAt: string;
   updatedAt: string;
+};
+
+export type BrandVoiceVariant = {
+  language: string;
+  /** Optional voice profile for this language; omitted means the system default voice. */
+  voiceProfileId?: string;
+};
+
+/** Reusable voice preset: chosen voice, pronunciation dictionary and multilingual variants. */
+export type BrandVoice = {
+  id: string;
+  teamId: string;
+  name: string;
+  description?: string;
+  language: string;
+  /** Primary voice profile; omitted means the system default Kokoro/Piper voice. */
+  voiceProfileId?: string;
+  /** Tone guidance shown to the team and used in preview scripts. */
+  tone?: string;
+  /** Text used by the one-click voice preview. */
+  sampleText?: string;
+  pronunciations: Pronunciation[];
+  variants: BrandVoiceVariant[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type BrandVoiceTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  language: string;
+  tone: string;
+  sampleText: string;
+  pronunciations: Pronunciation[];
 };
 
 /** A deterministic quality assertion for a demo answer. */
@@ -770,6 +811,8 @@ export type Team = {
   reporting?: TeamReporting;
   /** Marketplace author profile and author verification state. */
   marketplaceAuthor?: MarketplaceAuthorProfile;
+  /** Reusable brand voice presets for demos, previews and multilingual variants. */
+  brandVoices?: BrandVoice[];
   createdAt: string;
 };
 

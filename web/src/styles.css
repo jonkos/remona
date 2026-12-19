@@ -3001,3 +3001,76 @@ a { color: var(--accent); }
 /* Billing limit progress states */
 .dash-progress > div.warn { background: #d97706; }
 .dash-progress > div.over { background: #dc2626; }
+
+/* ---------- Voice Studio / brand voices ---------- */
+.brand-voice-grid {
+  margin-top: 18px;
+  align-items: start;
+}
+.brand-voice-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.brand-voice-item {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.brand-voice-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.brand-voice-head .dash-rec-actions {
+  flex-wrap: wrap;
+}
+.brand-voice-head select,
+.brand-voice-apply select,
+.brand-variant-row select {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--paper);
+  font: inherit;
+  font-size: 12px;
+  color: var(--ink);
+  min-width: 0;
+}
+.brand-variant-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 1.3fr) auto;
+  gap: 8px;
+  align-items: center;
+}
+.brand-voice-meta,
+.brand-voice-variants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.brand-voice-apply {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+.brand-voice-apply select {
+  flex: 1;
+  min-width: 140px;
+}
+@media (max-width: 600px) {
+  .brand-variant-row {
+    grid-template-columns: 1fr;
+  }
+}
