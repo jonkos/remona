@@ -2259,7 +2259,7 @@ export function createShareLink(
   demoId: string,
   name: string,
   teamId?: string,
-  opts: { expiresAt?: string; signed?: boolean } = {}
+  opts: { expiresAt?: string; signed?: boolean; language?: string } = {}
 ): ShareLink {
   const d = load();
   const flow = getFlow(demoId);
@@ -2275,6 +2275,7 @@ export function createShareLink(
     clicks: 0,
     ...(opts.signed ? { signed: true } : {}),
     ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+    ...(opts.language ? { language: String(opts.language).slice(0, 16) } : {}),
     createdAt: now(),
   };
   d.links.push(link);
@@ -2285,7 +2286,7 @@ export function createShareLink(
 /** Update link name and/or signed expiry settings. */
 export function updateShareLink(
   id: string,
-  patch: { name?: string; expiresAt?: string | null; signed?: boolean },
+  patch: { name?: string; expiresAt?: string | null; signed?: boolean; language?: string | null },
   teamId?: string
 ): ShareLink | undefined {
   const d = load();
@@ -2299,6 +2300,10 @@ export function updateShareLink(
   if (patch.signed !== undefined) {
     if (patch.signed) link.signed = true;
     else delete link.signed;
+  }
+  if (patch.language !== undefined) {
+    if (patch.language) link.language = String(patch.language).slice(0, 16);
+    else delete link.language;
   }
   save();
   return link;

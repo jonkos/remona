@@ -3001,3 +3001,100 @@ a { color: var(--accent); }
 /* Billing limit progress states */
 .dash-progress > div.warn { background: #d97706; }
 .dash-progress > div.over { background: #dc2626; }
+
+/* ---------- Localization Studio ---------- */
+.loc-create {
+  margin-bottom: 12px;
+}
+.loc-message {
+  margin-bottom: 10px;
+}
+.loc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.loc-card {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.loc-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.loc-head .dash-rec-actions {
+  flex-wrap: wrap;
+}
+.loc-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.loc-link-row {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+}
+.loc-thumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.loc-thumbs a {
+  display: block;
+  width: 132px;
+  height: 84px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+  background: var(--surface-soft);
+}
+.loc-thumbs img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.loc-editor {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.loc-editor summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.loc-screen-edit {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  margin: 10px 0;
+  background: var(--surface-soft);
+}
+.loc-screen-edit .dash-field {
+  margin-bottom: 8px;
+}
+
+/* RTL demo pages */
+.od-page[dir="rtl"] {
+  direction: rtl;
+}
+.od-page[dir="rtl"] .od-bubble,
+.od-page[dir="rtl"] .od-now-saying,
+.od-page[dir="rtl"] .od-done-card,
+.od-page[dir="rtl"] .od-lead-form,
+.od-page[dir="rtl"] .od-qualify {
+  text-align: right;
+}

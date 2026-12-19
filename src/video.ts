@@ -7,6 +7,7 @@ import { config } from './config.js';
 import { captureScreens } from './generator.js';
 import * as store from './store.js';
 import { applyPronunciations, synthesize, ttsAvailableFor } from './tts.js';
+import { localizedFlow } from './localization.js';
 import { chat, llmConfigured } from './llm.js';
 import { mirrorFileToS3 } from './object-storage.js';
 import type { Flow, ScreenRecord, SessionRecording } from './types.js';
@@ -29,6 +30,8 @@ export type VideoJob = {
   captionsUrl?: string;
   durationSeconds?: number;
   error?: string;
+  /** Language of a stored localization used for the script, screenshots and captions. */
+  localizationLanguage?: string;
   /** Request options kept for durable retry/resume after restart. */
   request?: { useCaptions?: boolean; startSeconds?: number; durationSeconds?: number };
   attempts?: number;
@@ -153,8 +156,9 @@ async function executeVideoJob(job: VideoJob) {
         durationSeconds: job.request?.durationSeconds,
       });
     } else {
-      const flow = store.getFlow(job.flowId);
-      if (!flow) throw new Error('Flow not found for video job.');
+      const rawFlow = store.getFlow(job.flowId);
+      if (!rawFlow) throw new Error('Flow not found for video job.');
+      const flow = localizedFlow(rawFlow, job.localizationLanguage);
       await runVideoJob(job, flow, {
         formats: job.formats,
         useCaptions: job.request?.useCaptions !== false,
@@ -1158,7 +1162,7 @@ export function startHighlightExport(
 
 export function startVideoExport(
   flowId: string,
-  opts: { formats?: string[]; useCaptions?: boolean; template?: string; music?: string; language?: string } = {}
+  opts: { formats?: string[]; useCaptions?: boolean; template?: string; music?: string; language?: string; localizationLanguage?: string } = {}
 ): VideoJob {
   const flow = store.getFlow(flowId);
   if (!flow) throw Object.assign(new Error('flow not found'), { statusCode: 404 });
@@ -1178,6 +1182,7 @@ export function startVideoExport(
     progress: 'Queued',
     formats: finalFormats,
     outputs: [],
+    ...(opts.localizationLanguage ? { localizationLanguage: opts.localizationLanguage } : {}),
     request: { useCaptions: opts.useCaptions !== false },
     createdAt: now,
     updatedAt: now,
