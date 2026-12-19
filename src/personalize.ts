@@ -1,6 +1,6 @@
 import type { DemoPersonalization, Flow } from './types.js';
 
-/** Keep only clean, non-empty personalization fields (max 240 chars each). */
+/** Keep only the supported buyer context fields and cap their length. */
 export function cleanPersonalization(input: any = {}): DemoPersonalization | undefined {
   const out: DemoPersonalization = {};
   for (const key of ['uid', 'name', 'email', 'company', 'plan', 'goal'] as const) {
@@ -10,7 +10,7 @@ export function cleanPersonalization(input: any = {}): DemoPersonalization | und
   return Object.keys(out).length ? out : undefined;
 }
 
-/** Combine visitor, tracking source and explicit body fields into lead personalization. */
+/** Merge visitor/source/body fields into one buyer context object. */
 export function personalizationFromParts(visitor: any, source: any, extra: any = {}): DemoPersonalization | undefined {
   const src = source || {};
   return cleanPersonalization({
@@ -24,7 +24,7 @@ export function personalizationFromParts(visitor: any, source: any, extra: any =
   });
 }
 
-/** Replace {uid} {name} {email} {company} {plan} {goal} placeholders and add a short intro. */
+/** Replace {placeholders} or prepend a short tailored intro to a line of demo copy. */
 export function applyPersonalizationText(text: string, p?: DemoPersonalization): string {
   if (!text || !p) return text || '';
   const values: Record<string, string> = {
@@ -50,7 +50,7 @@ export function applyPersonalizationText(text: string, p?: DemoPersonalization):
   return out.replace(/\s+/g, ' ').trim();
 }
 
-/** Apply visitor personalization to the three spoken/displayed script fields. */
+/** Return a copy of the demo with personalized opening, headline and CTA. */
 export function personalizeFlow(flow: Flow, p?: DemoPersonalization): Flow {
   if (!p) return flow;
   return {
@@ -58,6 +58,9 @@ export function personalizeFlow(flow: Flow, p?: DemoPersonalization): Flow {
     opening: applyPersonalizationText(flow.opening, p),
     headline: applyPersonalizationText(flow.headline, p),
     ctaLabel: applyPersonalizationText(flow.ctaLabel, p),
+    steps: (flow.steps || []).map((step) =>
+      step.say ? { ...step, say: applyPersonalizationText(step.say, p) } : step
+    ),
   };
 }
 

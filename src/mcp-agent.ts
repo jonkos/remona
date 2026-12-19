@@ -1,6 +1,6 @@
 import { chat, llmConfigured } from './llm.js';
 import { answerFromKnowledge } from './offline.js';
-import { personalizationFromParts, personalizeFlow, variantFlow } from './flow-variants.js';
+import { personalizationFromParts, personalizeFlow, variantFlow } from './personalize.js';
 import * as store from './store.js';
 import type { DemoBranch, Flow, FlowStep, McpAgentState, Session, VisitorInfo } from './types.js';
 
