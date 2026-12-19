@@ -22,6 +22,7 @@ import type {
   Flow,
   PasswordResetToken,
   FlowStep,
+  McpAgentState,
   OAuthClient,
   OAuthCode,
   OAuthToken,
@@ -1846,6 +1847,21 @@ export function setSessionAnswers(
   return s;
 }
 
+/** Advance or update the text-only MCP conversation state stored on a session. */
+export function setSessionMcpState(sessionId: string, patch: Partial<McpAgentState>): Session | undefined {
+  const s = getSession(sessionId);
+  if (!s) return undefined;
+  s.mcpAgent = {
+    channel: 'mcp',
+    stepIndex: s.mcpAgent?.stepIndex ?? 0,
+    ...(s.mcpAgent || {}),
+    ...patch,
+    updatedAt: now(),
+  };
+  save();
+  return s;
+}
+
 export function noteScreen(sessionId: string, url: string) {
   if (!url) return;
   const s = getSession(sessionId);
@@ -1942,7 +1958,7 @@ export function endSession(sessionId: string) {
   const ended = new Date(s.endedAt).getTime();
   s.durationSeconds = Math.max(0, Math.round((ended - started) / 1000));
   const hasAssistant = s.transcript.some((t) => t.role === 'assistant');
-  s.completed = hasAssistant && s.durationSeconds >= 3;
+  s.completed = (hasAssistant && s.durationSeconds >= 3) || Boolean(s.mcpAgent?.completed);
   s.summary = buildSummary(s);
   const flow = getFlow(s.flowId);
   if (flow) {

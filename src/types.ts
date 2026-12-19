@@ -499,6 +499,20 @@ export type DemoPersonalization = {
   goal?: string;
 };
 
+/** Progress for a demo conversation run by an MCP client instead of the browser widget. */
+export type McpAgentState = {
+  channel: 'mcp';
+  /** Index of the next scripted step to narrate. */
+  stepIndex: number;
+  /** Current mapped screen index, when the demo has recorded screens. */
+  screenIndex?: number;
+  /** True once the scripted tour reached the end or the agent finished. */
+  completed?: boolean;
+  /** Last action returned to the MCP client. */
+  lastAction?: string;
+  updatedAt: string;
+};
+
 export type Session = {
   id: string;
   teamId: string;
@@ -550,6 +564,8 @@ export type Session = {
   task?: string;
   /** Visitor asked to speak with a person during the demo. */
   handoff?: { requestedAt: string; status: 'requested' | 'resolved'; reason?: string; resolvedAt?: string };
+  /** Text-only demo conversation driven through the MCP endpoint. */
+  mcpAgent?: McpAgentState;
   /** Throwaway per-visitor sandbox lease, when the demo uses sandbox.perVisitor. */
   sandboxLease?: SandboxLease;
   createdAt: string;
