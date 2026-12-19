@@ -41,6 +41,8 @@ export const config = {
   root,
   offline,
   port: Number(process.env.PORT || 8787),
+  /** Canonical public site URL (for /showcase fallbacks and links when this app hosts only the product). */
+  websiteUrl: String(process.env.REMONA_WEBSITE_URL || '').trim().replace(/\/$/, ''),
   /** Optional external TTS worker HTTP service (see src/tts-worker.ts). */
   ttsWorkerUrl: String(process.env.REMONA_TTS_WORKER_URL || '').trim().replace(/\/$/, ''),
   ttsWorkerPort: Math.max(1, Math.min(65535, Number(process.env.REMONA_TTS_WORKER_PORT || 8797))),

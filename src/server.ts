@@ -8225,8 +8225,20 @@ function serveShowcaseFile(reply: any, name: string) {
   return reply.header('Content-Type', type).send(fs.readFileSync(file));
 }
 
-app.get('/showcase', async (_req, reply) => serveShowcaseFile(reply, 'index.html'));
-app.get('/showcase/:name', async (req, reply) => serveShowcaseFile(reply, String((req.params as any).name || '')));
+app.get('/showcase', async (_req, reply) => {
+  if (!fs.existsSync(path.join(config.root, 'showcase', 'index.html')) && config.websiteUrl) {
+    return reply.redirect(`${config.websiteUrl}/showcase/`);
+  }
+  return serveShowcaseFile(reply, 'index.html');
+});
+app.get('/showcase/:name', async (req, reply) => {
+  const name = String((req.params as any).name || '');
+  const safe = path.basename(name);
+  if (!fs.existsSync(path.join(config.root, 'showcase', safe)) && config.websiteUrl && /^[A-Za-z0-9._-]+$/.test(safe)) {
+    return reply.redirect(`${config.websiteUrl}/showcase/${encodeURIComponent(safe)}`);
+  }
+  return serveShowcaseFile(reply, name);
+});
 
 function publicRequestLink(flow: Flow, values: Record<string, any>) {
   const raw = values?.remona_link || values?.linkCode;
