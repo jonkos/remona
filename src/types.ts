@@ -1199,6 +1199,9 @@ export type ErrorEvent = {
   status: number;
   message: string;
   stack?: string;
+  /** Fastify request id (also returned as x-request-id) for log correlation. */
+  requestId?: string;
+  durationMs?: number;
 };
 
 export type AuditEvent = {

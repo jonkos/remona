@@ -141,6 +141,11 @@ let pgBase: Db | null = null;
 let pgWrites = 0;
 let pgMerges = 0;
 let pgConflicts = 0;
+let pgPending = 0;
+let pgLastError = '';
+let pgLastWriteAt = '';
+let pgRetryTimer: ReturnType<typeof setTimeout> | null = null;
+let pgRetryAttempt = 0;
 /** Incremented for every local save queued while Postgres is active; prevents a poll from clobbering in-flight writes. */
 let localWriteVersion = 0;
 
@@ -930,6 +935,8 @@ export async function initStore() {
     await persistToPostgres();
   } catch (err) {
     pgReady = false;
+    pgLastError = ((err as Error).message || String(err)).slice(0, 300);
+    if (config.pgRequired) throw err;
     console.error(`Postgres unavailable, using local JSON store: ${(err as Error).message}`);
   }
 }
@@ -1029,12 +1036,17 @@ COMMIT;
         pgRevision = revision;
         pgBase = JSON.parse(localJson) as Db;
         pgWrites += 1;
+        pgLastError = '';
+        pgLastWriteAt = now();
+        pgPending = 0;
+        pgRetryAttempt = 0;
         return revision;
       }
       return undefined;
     } catch (err) {
       const message = (err as Error).message || String(err);
       if (!/REMONA_REVISION_CONFLICT/.test(message)) {
+        pgLastError = message.slice(0, 300);
         console.error(`Postgres save failed: ${message}`);
         return undefined;
       }
@@ -1052,6 +1064,7 @@ COMMIT;
         pgMerges += 1;
         pgConflicts += merged.conflicts;
       } catch (mergeErr) {
+        pgLastError = ((mergeErr as Error).message || String(mergeErr)).slice(0, 300);
         console.error(`Postgres conflict merge failed: ${(mergeErr as Error).message}`);
         return undefined;
       }
@@ -1063,6 +1076,7 @@ COMMIT;
       }
     }
   }
+  pgLastError = 'Postgres save conflict retries exhausted';
   console.error('Postgres save conflict retries exhausted');
   return undefined;
 }
@@ -1108,6 +1122,9 @@ export function postgresStats() {
     writes: pgWrites,
     merges: pgMerges,
     conflicts: pgConflicts,
+    pending: pgPending,
+    lastWriteAt: pgLastWriteAt || null,
+    lastError: pgLastError || null,
   };
 }
 
@@ -1888,6 +1905,25 @@ function load(): Db {
   return db;
 }
 
+function schedulePgRetry() {
+  if (pgRetryTimer) return;
+  const delay = Math.min(30_000, 1000 * 2 ** Math.min(5, pgRetryAttempt++));
+  pgRetryTimer = setTimeout(() => {
+    pgRetryTimer = null;
+    if (!pgReady) return;
+    pgQueue = pgQueue
+      .then(async () => {
+        const revision = await persistToPostgres();
+        if (revision === undefined) schedulePgRetry();
+      })
+      .catch((err) => {
+        pgLastError = ((err as Error)?.message || String(err)).slice(0, 300);
+        schedulePgRetry();
+      });
+  }, delay);
+  if (typeof pgRetryTimer.unref === 'function') pgRetryTimer.unref();
+}
+
 function save() {
   if (!db) return;
   fs.mkdirSync(config.dataDir, { recursive: true });
@@ -1897,7 +1933,16 @@ function save() {
   fs.renameSync(tmp, dbFile);
   if (pgReady) {
     localWriteVersion += 1;
-    pgQueue = pgQueue.then(() => persistToPostgres()).catch(() => {});
+    pgPending += 1;
+    pgQueue = pgQueue
+      .then(async () => {
+        const revision = await persistToPostgres();
+        if (revision === undefined) schedulePgRetry();
+      })
+      .catch((err) => {
+        pgLastError = ((err as Error)?.message || String(err)).slice(0, 300);
+        schedulePgRetry();
+      });
   }
 }
 
@@ -3911,7 +3956,7 @@ export function deleteOtherAuthSessions(userId: string, keepToken?: string) {
 
 /* ---------------- monitoring, retention & privacy ---------------- */
 
-export function recordError(input: { method?: string; url?: string; status?: number; message: string; stack?: string }): ErrorEvent {
+export function recordError(input: { method?: string; url?: string; status?: number; message: string; stack?: string; requestId?: string; durationMs?: number }): ErrorEvent {
   const d = load();
   const event: ErrorEvent = {
     id: randomUUID().slice(0, 8),
@@ -3921,6 +3966,8 @@ export function recordError(input: { method?: string; url?: string; status?: num
     status: Number(input.status) || 500,
     message: String(input.message || 'Unknown error').slice(0, 1000),
     ...(input.stack ? { stack: String(input.stack).slice(0, 3000) } : {}),
+    ...(input.requestId ? { requestId: String(input.requestId).slice(0, 80) } : {}),
+    ...(input.durationMs !== undefined ? { durationMs: Math.max(0, Math.round(Number(input.durationMs) || 0)) } : {}),
   };
   d.errors = d.errors || [];
   d.errors.push(event);

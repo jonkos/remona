@@ -76,8 +76,19 @@ test('Meeting bot 2.0: captures WebRTC meeting audio and persists the transcript
   await new Promise((resolve) => whisper.listen(0, '127.0.0.1', resolve));
   const whisperUrl = `http://127.0.0.1:${whisper.address().port}`;
 
+  const webhookPayloads = [];
   const fixture = http.createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://fixture.local');
+    if (url.pathname === '/webhook' && req.method === 'POST') {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        try { webhookPayloads.push(JSON.parse(body)); } catch { webhookPayloads.push(body); }
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end('{"ok":true}');
+      });
+      return;
+    }
     if (url.pathname === '/meeting') {
       res.writeHead(200, { 'Content-Type': 'text/html' });
       return res.end(`<!doctype html><html><head><title>Mock audio meeting</title></head><body>
@@ -159,6 +170,13 @@ test('Meeting bot 2.0: captures WebRTC meeting audio and persists the transcript
     assert.equal(flowRes.status, 201, await flowRes.clone().text().catch(() => ''));
     const flow = (await flowRes.json()).flow;
 
+    const handoffRes = await fetch(`${base}/api/handoff/settings`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ enabled: true, webhookUrl: `${fixtureBase}/webhook` }),
+    });
+    assert.equal(handoffRes.status, 200, await handoffRes.clone().text().catch(() => ''));
+
     const privacyRes = await fetch(`${base}/api/privacy/redaction`, {
       method: 'PATCH',
       headers,
@@ -223,6 +241,10 @@ test('Meeting bot 2.0: captures WebRTC meeting audio and persists the transcript
     assert.ok(done.summary && /annual billing/i.test(done.summary), 'meeting summary persisted');
     assert.ok(done.handoff && done.handoff.nextStep, 'meeting handoff brief persisted');
     assert.equal(done.consent.confirmed, true);
+    assert.ok(done.handoffDeliveries?.some((d) => d.provider === 'webhook' && d.ok), 'meeting handoff webhook delivered');
+    const delivered = webhookPayloads.find((p) => p?.event === 'handoff.requested');
+    assert.ok(delivered, 'handoff webhook payload received');
+    assert.match(String(delivered.transcript?.[0]?.text || ''), /annual billing|REDACTED_EMAIL/i);
 
     const list = await (await fetch(`${base}/api/meetings`)).json();
     const listed = list.meetings.find((m) => m.id === meeting.id);

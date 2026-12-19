@@ -319,6 +319,8 @@ function isPublicApi(req: any): boolean {
 }
 
 app.addHook('onRequest', async (req, reply) => {
+  const requestId = String((req as any).id || '');
+  if (requestId) reply.header('x-request-id', requestId);
   if (config.rateLimitEnabled) {
     const url = String(req.url || '').split('?')[0];
     const method = String(req.method || '').toUpperCase();
@@ -407,6 +409,8 @@ app.addHook('onError', async (req, reply, err) => {
       status,
       message: (err as Error)?.message || String(err),
       stack: (err as Error)?.stack,
+      requestId: String((req as any).id || ''),
+      durationMs: Number((reply as any).elapsedTime) || 0,
     });
   } catch {
     /* monitoring must never break error responses */
@@ -2091,6 +2095,7 @@ app.get('/api/health', async (req) => ({
     seatMetering: stripeSeatSyncConfigured(),
   },
   stt: { configured: sttConfigured(), enabled: await sttAvailable(), engine: 'whisper' },
+  tracing: { requestIdHeader: 'x-request-id' },
   monitoring: {
     uptimeSeconds: Math.round(process.uptime()),
     memoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),

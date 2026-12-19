@@ -44,3 +44,11 @@ REMONA_PG_SYNC_INTERVAL_MS=5000
 - distributed rate-limit buckets;
 - **two live instances**: a flow created on instance A becomes visible on instance B via polling, and a rename on B becomes visible on A, both without restarting;
 - **concurrent writes with a long poll interval**: two instances create different flows and patch different fields of the same flow from conflicting bases; both flows and both field edits survive, and `postgresSync.merges` reports the conflict merges.
+
+## Write retry and required mode
+
+- A failed Postgres save no longer disappears silently: the local state is kept, `postgresSync.pending` reflects unsynced writes, and a bounded exponential backoff retry is scheduled (1 s up to 30 s). A later success flushes the full state snapshot and resets `pending`, `lastError` and `lastWriteAt`.
+- Set `REMONA_PG_REQUIRED=on` when `DATABASE_URL` is configured to make startup fail if Postgres is unavailable instead of falling back to the local JSON file.
+- `GET /api/health` reports `postgresSync: { intervalMs, revision, writes, merges, conflicts, pending, lastWriteAt, lastError }`.
+
+For backup, restore and volume recovery procedures see [`BACKUP-RESTORE.md`](BACKUP-RESTORE.md).
