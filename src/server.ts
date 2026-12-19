@@ -8,6 +8,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
+import { alertStats, notifyErrorAlert } from './alerts.js';
 import { hashPassword, parseCookies, passwordProblem, verifyPassword } from './auth.js';
 import { createCheckoutSession, createPortalSession, getStripeSubscriptionItem, listStripeInvoices, reportStripeMeterEvent, reportStripeTokenMeterEvent, stripeConfigured, stripeMeteringConfigured, stripeSeatSyncConfigured, stripeTokenMeteringConfigured, updateStripeSubscriptionSeats, verifyStripeSignature } from './billing.js';
 import { planList, planOf } from './plans.js';
@@ -403,15 +404,16 @@ app.addHook('onError', async (req, reply, err) => {
   try {
     const status = Number((err as any)?.statusCode) || Number(reply.statusCode) || 500;
     if (status < 500) return;
-    store.recordError({
+    const errorInput = {
       method: String(req.method || ''),
       url: String(req.url || '').split('?')[0],
       status,
       message: (err as Error)?.message || String(err),
-      stack: (err as Error)?.stack,
       requestId: String((req as any).id || ''),
       durationMs: Number((reply as any).elapsedTime) || 0,
-    });
+    };
+    store.recordError({ ...errorInput, stack: (err as Error)?.stack });
+    void notifyErrorAlert(errorInput);
   } catch {
     /* monitoring must never break error responses */
   }
@@ -2096,6 +2098,7 @@ app.get('/api/health', async (req) => ({
   },
   stt: { configured: sttConfigured(), enabled: await sttAvailable(), engine: sttCloudInfo().configured ? 'cloud+whisper' : 'whisper', cloud: sttCloudInfo() },
   tracing: { requestIdHeader: 'x-request-id' },
+  alerting: alertStats(),
   monitoring: {
     uptimeSeconds: Math.round(process.uptime()),
     memoryMb: Math.round(process.memoryUsage().rss / 1024 / 1024),

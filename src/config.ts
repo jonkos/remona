@@ -46,6 +46,9 @@ export const config = {
   databaseUrl: process.env.DATABASE_URL || '',
   /** Fail startup if DATABASE_URL is configured but Postgres is unavailable instead of silently using local JSON. */
   pgRequired: ['1', 'true', 'on', 'yes'].includes(String(process.env.REMONA_PG_REQUIRED || '').toLowerCase()),
+  /** Optional generic webhook (also Slack-compatible via `text`) notified on server 5xx errors. */
+  alertWebhookUrl: offline ? '' : String(process.env.REMONA_ALERT_WEBHOOK_URL || '').trim(),
+  alertMinIntervalMs: Math.max(1000, Number(process.env.REMONA_ALERT_MIN_INTERVAL_MS || 60_000)),
   /** Poll the shared Postgres state row for writes from other instances (0 = off). */
   pgSyncIntervalMs: Math.max(0, Number(process.env.REMONA_PG_SYNC_INTERVAL_MS || 5000)),
   whisperUrl: (process.env.WHISPER_URL || process.env.WHISPER_BASE_URL || 'http://127.0.0.1:8087').replace(/\/$/, ''),
