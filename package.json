@@ -1,0 +1,51 @@
+{
+  "name": "remona",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "license": "AGPL-3.0-or-later",
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
+    "build:server": "tsc -p tsconfig.json",
+    "build:sdk": "tsc -p tsconfig.sdk.json",
+    "build": "pnpm build:web && pnpm build:server && pnpm build:sdk",
+    "start": "node dist/server.js",
+    "video:worker": "node dist/video-worker.js",
+    "test": "node --test tests/*.test.mjs",
+    "test:postgres": "node --test tests/postgres.test.mjs",
+    "test:e2e": "node --test tests/hotspot-editor.test.mjs tests/editor-ux.test.mjs tests/admin-ux.test.mjs tests/accessibility.test.mjs tests/share-kit.test.mjs tests/branching-demo.test.mjs tests/widget-ptt.test.mjs tests/shadow-dom.test.mjs",
+    "showcase": "node scripts/showcase.mjs",
+    "self-check": "node scripts/self-check.mjs",
+    "security:secrets": "node scripts/secrets-scan.mjs",
+    "backup": "bash scripts/backup-data.sh",
+    "restore": "bash scripts/restore-data.sh",
+    "eval:llm": "node scripts/llm-eval.mjs",
+    "eval:golden": "node scripts/eval-golden.mjs",
+    "demo:check": "node scripts/demo-ci.mjs"
+  },
+  "dependencies": {
+    "@base-ui-components/react": "1.0.0-rc.0",
+    "@fastify/static": "^11.0.0",
+    "@fastify/websocket": "^11.3.8",
+    "fastify": "^5.12.10",
+    "lucide-react": "^1.94.0",
+    "motion": "^15.0.3",
+    "playwright-core": "^1.66.0",
+    "sonner": "^2.0.8",
+    "vaul": "^1.1.2"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

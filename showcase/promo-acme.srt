@@ -1,0 +1,23 @@
+1
+00:00:00,000 --> 00:00:02,192
+Let me open New Invoice for you.
+
+2
+00:00:02,192 --> 00:00:04,573
+First, I will enter the client name.
+
+3
+00:00:04,573 --> 00:00:07,541
+Now the amount — 1,200.
+
+4
+00:00:07,541 --> 00:00:09,579
+Now I create the invoice.
+
+5
+00:00:09,579 --> 00:00:13,793
+Done — the invoice is created and appears in the Invoices list.
+
+6
+00:00:13,793 --> 00:00:14,774
+Book a live call

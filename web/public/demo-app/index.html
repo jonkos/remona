@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Acme Invoicing — Demo app</title>
+    <link rel="stylesheet" href="/demo-app/styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar">
+        <div class="logo">
+          <div class="logo-mark">A</div>
+          <div>
+            <div class="logo-name">Acme Invoicing</div>
+            <div class="logo-tag">Demo app</div>
+          </div>
+        </div>
+        <nav class="nav">
+          <button class="nav-item" data-view="dashboard">Dashboard</button>
+          <button class="nav-item" data-view="invoices">Invoices</button>
+          <button class="nav-item" data-view="new">New Invoice</button>
+          <button class="nav-item" data-view="settings">Settings</button>
+        </nav>
+        <div class="sidebar-foot">
+          <div class="avatar">JD</div>
+          <div>
+            <div class="user-name">Jane Doe</div>
+            <div class="user-role">Acme Studio</div>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="page-head">
+          <div>
+            <h1 id="page-title">Dashboard</h1>
+            <p id="page-sub" class="sub">Overview of your invoices and payments.</p>
+          </div>
+          <button class="btn primary" data-view="new">New Invoice</button>
+        </header>
+
+        <section id="view-dashboard" class="view">
+          <div class="stats">
+            <div class="stat">
+              <div class="stat-label">Outstanding</div>
+              <div class="stat-value">$8,350.00</div>
+              <div class="stat-trend up">3 invoices open</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Paid this month</div>
+              <div class="stat-value">$12,940.00</div>
+              <div class="stat-trend up">+18% vs last month</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Overdue</div>
+              <div class="stat-value">$5,100.00</div>
+              <div class="stat-trend down">1 invoice overdue</div>
+            </div>
+            <div class="stat">
+              <div class="stat-label">Clients</div>
+              <div class="stat-value">24</div>
+              <div class="stat-trend">2 new this month</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>Recent invoices</h2>
+              <button class="btn ghost" data-view="invoices">View all</button>
+            </div>
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Invoice</th>
+                  <th>Client</th>
+                  <th>Status</th>
+                  <th class="right">Amount</th>
+                </tr>
+              </thead>
+              <tbody id="recent-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section id="view-invoices" class="view hidden">
+          <div class="card">
+            <div class="card-head">
+              <h2>All invoices</h2>
+              <span class="badge" id="invoice-count">0 invoices</span>
+            </div>
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Invoice</th>
+                  <th>Client</th>
+                  <th>Issued</th>
+                  <th>Status</th>
+                  <th class="right">Amount</th>
+                </tr>
+              </thead>
+              <tbody id="invoices-body"></tbody>
+            </table>
+            <div id="invoice-empty" class="empty hidden">No invoices yet. Create your first one.</div>
+          </div>
+        </section>
+
+        <section id="view-new" class="view hidden">
+          <div class="card form-card">
+            <div class="card-head">
+              <h2>Create a new invoice</h2>
+              <span class="badge">Draft</span>
+            </div>
+            <form id="invoice-form" novalidate>
+              <div class="field-grid">
+                <label class="field">
+                  <span>Client name</span>
+                  <input
+                    id="client"
+                    name="client"
+                    type="text"
+                    placeholder="Client name"
+                    aria-label="Client name"
+                    autocomplete="off"
+                    required
+                  />
+                </label>
+                <label class="field">
+                  <span>Amount</span>
+                  <input
+                    id="amount"
+                    name="amount"
+                    type="text"
+                    inputmode="decimal"
+                    placeholder="Amount"
+                    aria-label="Amount"
+                    autocomplete="off"
+                    required
+                  />
+                </label>
+                <label class="field">
+                  <span>Due date</span>
+                  <input id="due" name="due" type="date" aria-label="Due date" />
+                </label>
+                <label class="field">
+                  <span>Currency</span>
+                  <select id="currency" name="currency" aria-label="Currency">
+                    <option value="USD">USD — US Dollar</option>
+                    <option value="EUR">EUR — Euro</option>
+                    <option value="RSD">RSD — Serbian Dinar</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span>Notes (optional)</span>
+                <textarea
+                  id="notes"
+                  name="notes"
+                  rows="3"
+                  placeholder="Payment terms, project reference…"
+                  aria-label="Notes"
+                ></textarea>
+              </label>
+              <div id="form-error" class="form-error hidden"></div>
+              <div class="form-actions">
+                <button type="button" class="btn ghost" data-view="invoices">Cancel</button>
+                <button type="submit" class="btn primary" id="create-btn">Create invoice</button>
+              </div>
+            </form>
+          </div>
+        </section>
+
+        <section id="view-settings" class="view hidden">
+          <div class="card">
+            <div class="card-head">
+              <h2>Invoice settings</h2>
+            </div>
+            <div class="setting">
+              <div>
+                <div class="setting-title">Automatic payment reminders</div>
+                <div class="setting-sub">Send a reminder 3 days before the due date.</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="reminders" checked aria-label="Automatic payment reminders" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="setting">
+              <div>
+                <div class="setting-title">Late fee reminders</div>
+                <div class="setting-sub">Notify clients when an invoice becomes overdue.</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="late-fees" aria-label="Late fee reminders" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="setting">
+              <div>
+                <div class="setting-title">Email invoices as PDF</div>
+                <div class="setting-sub">Attach a PDF copy when sending invoices.</div>
+              </div>
+              <label class="switch">
+                <input type="checkbox" id="pdf" checked aria-label="Email invoices as PDF" />
+                <span class="slider"></span>
+              </label>
+            </div>
+            <div class="form-actions">
+              <button class="btn primary" id="save-settings" type="button">Save settings</button>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+    <div id="toast" class="toast hidden"></div>
+    <script src="/demo-app/app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Remona Screen Capture</title>
+    <style>
+      body { font-family: system-ui, sans-serif; width: 330px; margin: 14px; color: #101828; }
+      h1 { font-size: 15px; margin: 0 0 10px; }
+      label { display: block; font-size: 12px; color: #475467; margin: 9px 0 3px; }
+      input { width: 100%; box-sizing: border-box; padding: 7px 8px; border: 1px solid #d0d5dd; border-radius: 7px; font-size: 12px; }
+      button { margin-top: 12px; width: 100%; padding: 9px; border: 0; border-radius: 8px; background: #101828; color: #fff; font-weight: 600; cursor: pointer; }
+      button:disabled { opacity: .55; cursor: default; }
+      #status { margin-top: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
+      #status.err { color: #b42318; }
+      #status.ok { color: #067647; }
+      .hint { font-size: 11px; color: #667085; margin-top: 8px; line-height: 1.4; }
+    </style>
+  </head>
+  <body>
+    <h1>Capture to Remona</h1>
+    <label for="base">Remona URL</label>
+    <input id="base" placeholder="http://127.0.0.1:8787" />
+    <label for="key">API key (write)</label>
+    <input id="key" type="password" placeholder="Create one in Developers" />
+    <label for="demo">Demo (id, slug or token)</label>
+    <input id="demo" placeholder="acme-demo" />
+    <label for="title">Title override (optional)</label>
+    <input id="title" placeholder="Leave empty to use page h1/title" />
+    <button id="capture">Capture current tab</button>
+    <div id="status"></div>
+    <div class="hint">
+      The extension uses this tab's visible screenshot and DOM. It reads cookie-protected pages because it runs in your browser;
+      the API key is stored only in extension local storage.
+    </div>
+    <script src="popup.js"></script>
+  </body>
+</html>

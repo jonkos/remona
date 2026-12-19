@@ -1,0 +1,27 @@
+[Unit]
+Description=Remona private demo appliance
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=remona
+Group=remona
+WorkingDirectory=/opt/remona
+EnvironmentFile=-/etc/remona/remona.env
+Environment=NODE_ENV=production
+Environment=REMONA_OFFLINE=on
+# local-ai.sh starts llama.cpp + Whisper, then runs Remona in the foreground.
+ExecStart=/bin/bash /opt/remona/scripts/local-ai.sh
+Restart=always
+RestartSec=5
+KillMode=control-group
+TimeoutStopSec=20
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/remona /opt/remona/data /opt/remona/models /opt/llama.cpp /opt/whisper.cpp
+
+[Install]
+WantedBy=multi-user.target

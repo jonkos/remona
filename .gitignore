@@ -1,0 +1,9 @@
+node_modules/
+dist/
+web/dist/
+data/
+.env
+*.log
+.DS_Store
+models/
+.venv-tts/

@@ -1,0 +1,114 @@
+{
+  "generatedAt": "2026-12-18T20:14:11.436Z",
+  "baseUrl": "http://127.0.0.1:8787",
+  "demo": {
+    "id": "35ccc12d",
+    "slug": "showcase-acme",
+    "name": "Acme Invoicing — create an invoice",
+    "link": "https://remona.example.com/d/showcase-acme",
+    "dashboard": "https://remona.example.com/admin",
+    "api": "https://remona.example.com/api/flows/35ccc12d"
+  },
+  "targetUrl": "http://127.0.0.1:8787/demo-app/",
+  "generation": {
+    "mode": "basic",
+    "warnings": [
+      "No LLM_API_KEY configured: created a basic walkthrough. Add a key for a narrated, question-aware demo."
+    ]
+  },
+  "session": {
+    "id": "1bf243b4-0c2f-42ea-9d24-ae1ee0ee808b",
+    "pages": "https://remona.example.com/admin",
+    "frames": 55,
+    "durationSeconds": 31,
+    "transcript": [
+      {
+        "role": "assistant",
+        "text": "Hi! I'm the Acme demo agent. I'll show you how to create an invoice in about a minute — ask me anything along the way.",
+        "at": "2026-12-18T20:13:34.740Z"
+      },
+      {
+        "role": "assistant",
+        "text": "Let me open New Invoice for you.",
+        "at": "2026-12-18T20:13:42.398Z"
+      },
+      {
+        "role": "assistant",
+        "text": "First, I will enter the client name.",
+        "at": "2026-12-18T20:13:45.274Z"
+      },
+      {
+        "role": "assistant",
+        "text": "Now the amount — 1,200.",
+        "at": "2026-12-18T20:13:48.161Z"
+      },
+      {
+        "role": "assistant",
+        "text": "Now I create the invoice.",
+        "at": "2026-12-18T20:13:51.679Z"
+      },
+      {
+        "role": "assistant",
+        "text": "Done — the invoice is created and appears in the Invoices list.",
+        "at": "2026-12-18T20:13:54.300Z"
+      },
+      {
+        "role": "user",
+        "text": "Can I send payment reminders automatically?",
+        "at": "2026-12-18T20:13:58.522Z"
+      },
+      {
+        "role": "assistant",
+        "text": "Acme Invoicing helps small teams create invoices, track payments and send reminders.",
+        "at": "2026-12-18T20:13:58.527Z"
+      }
+    ],
+    "recording": {
+      "durationSeconds": 30,
+      "hasAudio": true
+    }
+  },
+  "lead": {
+    "visitor": {
+      "id": "showcase-ada",
+      "name": "Ada Lovelace",
+      "email": "ada@example.com",
+      "company": "Acme Studio"
+    },
+    "recap": {
+      "subject": "Your Acme Invoicing — create an invoice demo recap",
+      "body": "Hi Ada,\n\nThanks for taking the Acme Invoicing — create an invoice demo with Acme demo agent. Here is a short recap of your call.\n\nIn short: Visitor asked: \"Can I send payment reminders automatically?\" · Last: \"Acme Invoicing helps small teams create invoices, track payments and send reminders.\" · 1 screens\n\nWhat you asked about:\n- Can I send payment reminders automatically?\n\nKey points:\n- Now I create the invoice.\n- Done — the invoice is created and appears in the Invoices list.\n- Acme Invoicing helps small teams create invoices, track payments and send reminders.\n\nYou saw 1 screen in under a minute.\n\nNext step: Book a live call: https://example.com/demo\n\n— Acme demo agent · Acme Invoicing — create an invoice"
+    },
+    "followUp": {
+      "subject": "Following up on Acme Invoicing — create an invoice",
+      "dueAt": "2026-12-21T20:14:05.536Z"
+    }
+  },
+  "media": {
+    "promo": {
+      "file": "promo-acme-16x9.mp4",
+      "bytes": 403291,
+      "width": 1280,
+      "height": 720,
+      "durationSeconds": 14.8
+    },
+    "highlight": {
+      "file": "highlight-acme-9x16.mp4",
+      "bytes": 103765,
+      "width": 720,
+      "height": 1280,
+      "durationSeconds": 6
+    },
+    "srt": {
+      "file": "promo-acme.srt"
+    }
+  },
+  "insights": {
+    "sessions_started": 1,
+    "sessions_completed": 1,
+    "completion_rate": 100,
+    "minutes": 0.5,
+    "lead_rate": 100,
+    "average_rating": null
+  }
+}

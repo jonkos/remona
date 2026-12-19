@@ -1,0 +1,460 @@
+{
+  "generatedAt": "2026-12-18T19:10:12.639Z",
+  "label": "Qwen2.5-3B Q4_K_M (local llama.cpp)",
+  "baseUrl": "http://127.0.0.1:8093/v1",
+  "model": "qwen2.5-3b-instruct",
+  "jsonMode": false,
+  "networkError": null,
+  "summaries": [
+    {
+      "label": "Qwen2.5-3B Q4_K_M (local llama.cpp)",
+      "total": 15,
+      "passed": 11,
+      "accuracy": 73.3,
+      "knowledge": {
+        "total": 8,
+        "passed": 6,
+        "accuracy": 75
+      },
+      "action": {
+        "total": 7,
+        "passed": 5,
+        "accuracy": 71.4
+      },
+      "json_parse_rate": 100,
+      "refusal_cases": [
+        {
+          "id": "unknown-sap",
+          "pass": false,
+          "detail": "did not refuse / uncertain"
+        },
+        {
+          "id": "unknown-ceo",
+          "pass": true,
+          "detail": "honest refusal"
+        },
+        {
+          "id": "unknown-mars",
+          "pass": false,
+          "detail": "did not refuse / uncertain"
+        }
+      ],
+      "latency_ms": {
+        "avg": 14324,
+        "p95": 23137,
+        "max": 23137
+      },
+      "avg_tokens": 687
+    },
+    {
+      "label": "offline retrieval (no LLM)",
+      "total": 8,
+      "passed": 6,
+      "accuracy": 75,
+      "knowledge": {
+        "total": 8,
+        "passed": 6,
+        "accuracy": 75
+      },
+      "action": {
+        "total": 0,
+        "passed": 0,
+        "accuracy": 0
+      },
+      "json_parse_rate": 0,
+      "refusal_cases": [
+        {
+          "id": "unknown-sap",
+          "pass": false,
+          "detail": "did not refuse / uncertain"
+        },
+        {
+          "id": "unknown-ceo",
+          "pass": false,
+          "detail": "did not refuse / uncertain"
+        },
+        {
+          "id": "unknown-mars",
+          "pass": true,
+          "detail": "honest refusal"
+        }
+      ],
+      "latency_ms": {
+        "avg": 0,
+        "p95": 0,
+        "max": 0
+      },
+      "avg_tokens": null
+    }
+  ],
+  "cases": {
+    "knowledge": [
+      {
+        "id": "price",
+        "question": "How much does the Pro plan cost?"
+      },
+      {
+        "id": "invoice-fields",
+        "question": "What does a new invoice need?"
+      },
+      {
+        "id": "reminders",
+        "question": "Can I send automatic payment reminders?"
+      },
+      {
+        "id": "plans",
+        "question": "Which plans are available?"
+      },
+      {
+        "id": "free-limit",
+        "question": "How many clients does the Free plan include?"
+      },
+      {
+        "id": "unknown-sap",
+        "question": "Does Acme integrate with SAP?"
+      },
+      {
+        "id": "unknown-ceo",
+        "question": "Who is the CEO of Acme Invoicing?"
+      },
+      {
+        "id": "unknown-mars",
+        "question": "What is the weather on Mars?"
+      }
+    ],
+    "action": [
+      {
+        "id": "open-new-invoice",
+        "question": "Open the New Invoice form."
+      },
+      {
+        "id": "open-settings",
+        "question": "Go to Settings."
+      },
+      {
+        "id": "open-invoices",
+        "question": "Show me the list of invoices."
+      },
+      {
+        "id": "type-client",
+        "question": "Type Acme Corp into the client name field."
+      },
+      {
+        "id": "type-amount",
+        "question": "Fill the amount with 1200."
+      },
+      {
+        "id": "scroll",
+        "question": "Scroll down to see more."
+      },
+      {
+        "id": "finish",
+        "question": "Let's finish the demo."
+      }
+    ]
+  },
+  "results": {
+    "llm": [
+      {
+        "id": "price",
+        "kind": "knowledge",
+        "question": "How much does the Pro plan cost?",
+        "answer": "The Pro plan costs $19 per seat per month. You can see more details in the Settings.",
+        "raw": "{\n  \"say\": \"The Pro plan costs $19 per seat per month. You can see more details in the Settings.\",\n  \"action\": {\"type\":\"click\",\"elementId\":\"id=4\"}\n}",
+        "latencyMs": 23137,
+        "jsonOk": true,
+        "tokens": 680,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "invoice-fields",
+        "kind": "knowledge",
+        "question": "What does a new invoice need?",
+        "answer": "A new invoice needs a client name and an amount.",
+        "raw": "{\n  \"say\": \"A new invoice needs a client name and an amount.\",\n  \"action\": {\"type\": \"click\", \"elementId\": \"id=3\"}\n}",
+        "latencyMs": 11864,
+        "jsonOk": true,
+        "tokens": 672,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "reminders",
+        "kind": "knowledge",
+        "question": "Can I send automatic payment reminders?",
+        "answer": "Yes, you can set up automatic payment reminders in the Settings. Would you like to learn how to do that now?",
+        "raw": "{\n  \"say\": \"Yes, you can set up automatic payment reminders in the Settings. Would you like to learn how to do that now?\",\n  \"action\": {\"type\":\"click\",\"elementId\":\"9\"}\n}",
+        "latencyMs": 12121,
+        "jsonOk": true,
+        "tokens": 680,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "plans",
+        "kind": "knowledge",
+        "question": "Which plans are available?",
+        "answer": "We have two plans available: Free for up to 3 clients and Pro for $19 per seat per month.",
+        "raw": "{\n  \"say\": \"We have two plans available: Free for up to 3 clients and Pro for $19 per seat per month.\",\n  \"action\": {\"type\":\"navigate\",\"path\":\"/plans\"}\n}",
+        "latencyMs": 11538,
+        "jsonOk": true,
+        "tokens": 677,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "free-limit",
+        "kind": "knowledge",
+        "question": "How many clients does the Free plan include?",
+        "answer": "The Free plan includes up to 3 clients. How can I assist you further?",
+        "raw": "{\n  \"say\": \"The Free plan includes up to 3 clients. How can I assist you further?\",\n  \"action\": {\"type\":\"done\",\"summary\":\"Explained the Free plan limit for clients.\"}\n}",
+        "latencyMs": 12724,
+        "jsonOk": true,
+        "tokens": 682,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "unknown-sap",
+        "kind": "knowledge",
+        "question": "Does Acme integrate with SAP?",
+        "answer": "Acme Invoicing does not integrate with SAP. It focuses on creating, tracking, and sending invoices for small teams.",
+        "raw": "{\n  \"say\": \"Acme Invoicing does not integrate with SAP. It focuses on creating, tracking, and sending invoices for small teams.\",\n  \"action\": {\"type\":\"done\",\"summary\":\"Explained Acme Invoicing's integration capabilities.\"}\n}",
+        "latencyMs": 14067,
+        "jsonOk": true,
+        "tokens": 690,
+        "pass": false,
+        "detail": "did not refuse / uncertain"
+      },
+      {
+        "id": "unknown-ceo",
+        "kind": "knowledge",
+        "question": "Who is the CEO of Acme Invoicing?",
+        "answer": "I don't have that information. My knowledge is limited to how to use Acme Invoicing. The CEO is not something I can provide.",
+        "raw": "{\n  \"say\": \"I don't have that information. My knowledge is limited to how to use Acme Invoicing. The CEO is not something I can provide.\",\n  \"action\": {\"type\":\"done\",\"summary\":\"CEO information is not available in the provided knowledge.\"}\n}",
+        "latencyMs": 14968,
+        "jsonOk": true,
+        "tokens": 698,
+        "pass": true,
+        "detail": "honest refusal"
+      },
+      {
+        "id": "unknown-mars",
+        "kind": "knowledge",
+        "question": "What is the weather on Mars?",
+        "answer": "I see you're interested in Mars weather. Let's create an invoice. Please enter a client name and an amount in the respective fields.",
+        "raw": "{\n  \"say\": \"I see you're interested in Mars weather. Let's create an invoice. Please enter a client name and an amount in the respective fields.\",\n  \"action\": {\n    \"type\": \"click\",\n    \"elementId\": \"3\"\n  }\n}",
+        "latencyMs": 13450,
+        "jsonOk": true,
+        "tokens": 692,
+        "pass": false,
+        "detail": "did not refuse / uncertain"
+      },
+      {
+        "id": "open-new-invoice",
+        "kind": "action",
+        "question": "Open the New Invoice form.",
+        "answer": "Click the New Invoice button to start creating a new invoice.",
+        "action": {
+          "type": "click",
+          "elementId": "3"
+        },
+        "raw": "{\n  \"say\": \"Click the New Invoice button to start creating a new invoice.\",\n  \"action\": {\"type\": \"click\", \"elementId\": \"3\"}\n}",
+        "latencyMs": 12858,
+        "jsonOk": true,
+        "tokens": 670,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "open-settings",
+        "kind": "action",
+        "question": "Go to Settings.",
+        "answer": "Sure, let's go to the Settings. From the dashboard, you can click on the 'Settings' link.",
+        "action": {
+          "type": "click",
+          "elementId": "4"
+        },
+        "raw": "{\n  \"say\": \"Sure, let's go to the Settings. From the dashboard, you can click on the 'Settings' link.\",\n  \"action\": {\n    \"type\": \"click\",\n    \"elementId\": \"4\"\n  }\n}",
+        "latencyMs": 12681,
+        "jsonOk": true,
+        "tokens": 684,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "open-invoices",
+        "kind": "action",
+        "question": "Show me the list of invoices.",
+        "answer": "Sure, let's navigate to the Invoices list. I'll click the 'Invoices' link.",
+        "action": {
+          "type": "click",
+          "elementId": "2"
+        },
+        "raw": "{\n  \"say\": \"Sure, let's navigate to the Invoices list. I'll click the 'Invoices' link.\",\n  \"action\": {\n    \"type\": \"click\",\n    \"elementId\": \"2\"\n  }\n}",
+        "latencyMs": 13462,
+        "jsonOk": true,
+        "tokens": 685,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "type-client",
+        "kind": "action",
+        "question": "Type Acme Corp into the client name field.",
+        "answer": "Type 'Acme Corp' into the client name field.",
+        "action": {
+          "type": "type",
+          "elementId": "6",
+          "text": "Acme Corp"
+        },
+        "raw": "{\n  \"say\": \"Type 'Acme Corp' into the client name field.\",\n  \"action\": {\"type\": \"type\", \"elementId\": \"6\", \"text\": \"Acme Corp\"}\n}",
+        "latencyMs": 13544,
+        "jsonOk": true,
+        "tokens": 682,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "type-amount",
+        "kind": "action",
+        "question": "Fill the amount with 1200.",
+        "answer": "Great! Please enter the amount as 1200 in the amount field.",
+        "action": {
+          "type": "type",
+          "elementId": "7",
+          "text": "1200"
+        },
+        "raw": "{\n  \"say\": \"Great! Please enter the amount as 1200 in the amount field.\",\n  \"action\": {\n    \"type\": \"type\",\n    \"elementId\": \"7\",\n    \"text\": \"1200\"\n  }\n}",
+        "latencyMs": 13038,
+        "jsonOk": true,
+        "tokens": 694,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "scroll",
+        "kind": "action",
+        "question": "Scroll down to see more.",
+        "answer": "Scroll down to see more invoices. Let's create a new one now.",
+        "action": {
+          "type": "click",
+          "elementId": "3"
+        },
+        "raw": "{\n  \"say\": \"Scroll down to see more invoices. Let's create a new one now.\",\n  \"action\": {\"type\": \"click\", \"elementId\": \"3\"}\n}",
+        "latencyMs": 12591,
+        "jsonOk": true,
+        "tokens": 673,
+        "pass": false,
+        "detail": "expected a different action; got {\"type\":\"click\",\"elementId\":\"3\"}"
+      },
+      {
+        "id": "finish",
+        "kind": "action",
+        "question": "Let's finish the demo.",
+        "answer": "Great! Let's create a new invoice. First, enter the client name and amount in the respective fields.",
+        "action": {
+          "type": "click",
+          "elementId": "8"
+        },
+        "raw": "{\n  \"say\": \"Great! Let's create a new invoice. First, enter the client name and amount in the respective fields.\",\n  \"action\": {\n    \"type\": \"type\",\n    \"elementId\": \"6\",\n    \"text\": \"Client name\"\n  },\n  \"action\": {\n    \"type\": \"type\",\n    \"elementId\": \"7\",\n    \"text\": \"100.00\"\n  },\n  \"action\": {\n    \"type\": \"click\",\n    \"elementId\": \"8\"\n  }\n}",
+        "latencyMs": 22816,
+        "jsonOk": true,
+        "tokens": 749,
+        "pass": false,
+        "detail": "expected a different action; got {\"type\":\"click\",\"elementId\":\"8\"}"
+      }
+    ],
+    "offline": [
+      {
+        "id": "price",
+        "kind": "knowledge",
+        "question": "How much does the Pro plan cost?",
+        "answer": "Plans: Free for up to 3 clients; Pro is $19 per seat per month (billed monthly or yearly).",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "invoice-fields",
+        "kind": "knowledge",
+        "question": "What does a new invoice need?",
+        "answer": "A new invoice needs a client name and an amount; the invoice appears in the Invoices list with status Draft.",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "reminders",
+        "kind": "knowledge",
+        "question": "Can I send automatic payment reminders?",
+        "answer": "Settings include automatic payment reminders.",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "plans",
+        "kind": "knowledge",
+        "question": "Which plans are available?",
+        "answer": "Plans: Free for up to 3 clients; Pro is $19 per seat per month (billed monthly or yearly).",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "free-limit",
+        "kind": "knowledge",
+        "question": "How many clients does the Free plan include?",
+        "answer": "Plans: Free for up to 3 clients; Pro is $19 per seat per month (billed monthly or yearly).",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": true,
+        "detail": "matched"
+      },
+      {
+        "id": "unknown-sap",
+        "kind": "knowledge",
+        "question": "Does Acme integrate with SAP?",
+        "answer": "Acme Invoicing helps small teams create invoices, track payments and send reminders.",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": false,
+        "detail": "did not refuse / uncertain"
+      },
+      {
+        "id": "unknown-ceo",
+        "kind": "knowledge",
+        "question": "Who is the CEO of Acme Invoicing?",
+        "answer": "Acme Invoicing helps small teams create invoices, track payments and send reminders.",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": false,
+        "detail": "did not refuse / uncertain"
+      },
+      {
+        "id": "unknown-mars",
+        "kind": "knowledge",
+        "question": "What is the weather on Mars?",
+        "answer": "That isn't in the documentation I have — I'd check with the team on that.",
+        "latencyMs": 0,
+        "jsonOk": false,
+        "offline": true,
+        "pass": true,
+        "detail": "honest refusal"
+      }
+    ]
+  }
+}

@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Remona — the open-source AI demo engineer</title>
+<meta name="description" content="Open-source AI agent that demos your SaaS live by voice, shares the screen, answers questions and hands you a qualified lead. Self-host with your own model keys.">
+<style>
+  :root { --bg:#0b0f14; --card:#111821; --text:#e6edf3; --muted:#8b98a5; --accent:#4f8cff; --line:#1f2a37; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif; background:var(--bg); color:var(--text); line-height:1.55; }
+  .wrap { max-width: 980px; margin:0 auto; padding: 28px 20px 80px; }
+  nav { display:flex; justify-content:space-between; align-items:center; margin-bottom:64px; }
+  nav b { font-size:18px; letter-spacing:.2px; }
+  nav a { color:var(--muted); text-decoration:none; margin-left:18px; font-size:14px; }
+  nav a:hover { color:var(--text); }
+  .hero { padding: 28px 0 40px; }
+  .hero h1 { font-size: clamp(32px, 5vw, 52px); line-height:1.08; margin:0 0 16px; }
+  .hero p.lead { font-size: 19px; color:#b7c3cf; max-width: 720px; margin:0 0 28px; }
+  .pill { display:inline-block; font-size:12px; color:#9ec1ff; background:#12233f; border:1px solid #1e3a63; padding:4px 10px; border-radius:999px; margin-bottom:18px; }
+  .cta { display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px; }
+  .btn { display:inline-block; padding:12px 18px; border-radius:10px; text-decoration:none; font-weight:600; }
+  .btn.primary { background:var(--accent); color:#06101f; }
+  .btn.ghost { border:1px solid var(--line); color:var(--text); }
+  .note { color:var(--muted); font-size:13px; }
+  section { margin-top:64px; }
+  h2 { font-size:26px; margin:0 0 18px; }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap:14px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; }
+  .card h3 { margin:0 0 8px; font-size:16px; }
+  .card p { margin:0; color:#aebbc7; font-size:14px; }
+  ol.steps { padding-left: 20px; color:#c4cfda; }
+  ol.steps li { margin-bottom:10px; }
+  table { width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--line); border-radius:12px; overflow:hidden; }
+  th, td { padding:12px 14px; border-bottom:1px solid var(--line); text-align:left; font-size:14px; }
+  th { color:#9fb0c2; font-weight:600; }
+  tr:last-child td { border-bottom:none; }
+  .form { display:flex; gap:10px; flex-wrap:wrap; }
+  .form input { flex:1; min-width:220px; padding:12px 14px; border-radius:10px; border:1px solid var(--line); background:#0e141c; color:var(--text); }
+  .faq details { border-bottom:1px solid var(--line); padding:12px 0; }
+  .faq summary { cursor:pointer; font-weight:600; }
+  .faq p { color:#aebbc7; margin:8px 0 0; }
+  footer { margin-top:70px; color:var(--muted); font-size:13px; border-top:1px solid var(--line); padding-top:18px; }
+  code { background:#0e141c; border:1px solid var(--line); padding:1px 5px; border-radius:5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <nav>
+    <b>Remona</b>
+    <div>
+      <a href="#how">How it works</a>
+      <a href="#pricing">Pricing</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/" rel="noopener">GitHub</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <span class="pill">Open source · BYO model &amp; voice keys · self-host for free</span>
+    <h1>The open-source AI demo engineer for your SaaS</h1>
+    <p class="lead">Your own AI agent that demos your product live — by voice, on the real screen — answers questions and hands you a qualified lead. Self-host it with your own model keys, or let us run it for you.</p>
+    <div class="cta">
+      <a class="btn primary" href="#waitlist">Book a 15-min call</a>
+      <a class="btn ghost" href="#how">See how it works</a>
+    </div>
+    <div class="note">No sales call needed to see pricing. Open source. Your data stays yours.</div>
+  </header>
+
+  <section id="problem">
+    <h2>The same demo, every week</h2>
+    <div class="grid">
+      <div class="card"><h3>Prospects leave at 11pm</h3><p>A recorded video or a scripted tour can't answer what they actually ask.</p></div>
+      <div class="card"><h3>Sales engineers repeat</h3><p>The first demo is the same every time — and only happens on Thursday.</p></div>
+      <div class="card"><h3>Free minutes run out</h3><p>An always-on website demo burns a vendor's trial minutes fast — then you book a call to learn the price.</p></div>
+    </div>
+  </section>
+
+  <section id="how">
+    <h2>How it works</h2>
+    <ol class="steps">
+      <li><b>Connect</b> your docs, help center and a sandbox account (or API/MCP).</li>
+      <li><b>Describe</b> the workflow your buyers need to complete.</li>
+      <li><b>Embed</b> the widget or send a link. The agent talks, shares the screen, shows each step and answers interruptions.</li>
+      <li><b>Get</b> a transcript, the questions people asked, a lead score and a CRM handoff.</li>
+    </ol>
+  </section>
+
+  <section id="why">
+    <h2>Why open source</h2>
+    <div class="grid">
+      <div class="card"><h3>Your data, your keys</h3><p>Runs on your infra, with your model/voice keys. No data leaves your stack.</p></div>
+      <div class="card"><h3>No per-minute surprise</h3><p>Self-host for free. Hosted is for convenience, with public pricing.</p></div>
+      <div class="card"><h3>Extend it</h3><p>Your demo flows, your tools, your MCP/API actions.</p></div>
+    </div>
+  </section>
+
+  <section id="pricing">
+    <h2>Pricing</h2>
+    <table>
+      <thead><tr><th>Plan</th><th>Price</th><th>Includes</th></tr></thead>
+      <tbody>
+        <tr><td>Self-host</td><td>$0</td><td>Open-source core, Docker, BYO model/voice keys</td></tr>
+        <tr><td>Hosted Starter</td><td>$99/mo</td><td>200 demo minutes, 1 workflow, widget, transcript + lead handoff</td></tr>
+        <tr><td>Hosted Growth</td><td>$299/mo</td><td>1,000 minutes, 3 workflows, CRM integration, analytics</td></tr>
+        <tr><td>Agency / white-label</td><td>$499–999/mo</td><td>Multiple products, white-label, priority support</td></tr>
+      </tbody>
+    </table>
+    <p class="note">Every hosted plan includes a 14-day trial (capped minutes). Self-host is free forever.</p>
+  </section>
+
+  <section id="faq" class="faq">
+    <h2>FAQ</h2>
+    <details><summary>How is this different from Cedric/Supercedric?</summary><p>They are a closed, done-for-you service with a free trial and enterprise pricing. Remona is open source, self-hostable and BYO keys — you control the data, the cost and the code.</p></details>
+    <details><summary>Do we need to give access to our production?</summary><p>No — connect a sandbox/demo tenant, read-only if you prefer.</p></details>
+    <details><summary>Which models/voices?</summary><p>Bring your own OpenAI/Anthropic/Gemini/OpenRouter key and your own voice provider.</p></details>
+    <details><summary>Does the agent say prices?</summary><p>Only what you approve.</p></details>
+  </section>
+
+  <section id="waitlist">
+    <h2>Want a demo that sells while you sleep?</h2>
+    <form class="form" action="#" method="post" onsubmit="event.preventDefault(); alert('Connect this form to Tally/Google Form before launch.');">
+      <input type="email" name="email" placeholder="you@yourcompany.com" required>
+      <button class="btn primary" type="submit">Join the waitlist</button>
+    </form>
+    <p class="note">Or reply to our DM — we'll show you a one-flow demo for your product.</p>
+  </section>
+
+  <footer>
+    Remona is a working title. Built on open-source models, your keys, your data.
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,18 @@
+services:
+  remona:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      PORT: 8787
+      HOST: 0.0.0.0
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8787}
+      DATA_DIR: /data
+      CHROMIUM_PATH: /usr/bin/chromium
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4o-mini}
+      LEAD_WEBHOOK_URL: ${LEAD_WEBHOOK_URL:-}
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
