@@ -550,7 +550,7 @@ const NAV: { id: View; label: string; icon: React.ComponentType<{ size?: number;
   { id: 'requests', label: 'Requests', icon: Inbox },
   { id: 'team', label: 'Team', icon: Users },
   { id: 'billing', label: 'Billing', icon: CreditCard },
-  { id: 'voices', label: 'Voices', icon: AudioLines },
+  { id: 'voices', label: 'Voice Studio', icon: AudioLines },
   { id: 'developers', label: 'Developers', icon: Code2 },
 ];
 
@@ -731,6 +731,23 @@ export function Admin() {
   });
   const [voiceMessage, setVoiceMessage] = React.useState('');
   const [voiceBusy, setVoiceBusy] = React.useState(false);
+  const [brandVoices, setBrandVoices] = React.useState<any[]>([]);
+  const [brandTemplates, setBrandTemplates] = React.useState<any[]>([]);
+  const [brandLanguages, setBrandLanguages] = React.useState<string[]>(LANGUAGES);
+  const [brandVoiceForm, setBrandVoiceForm] = React.useState({
+    name: '',
+    description: '',
+    language: 'en',
+    voiceProfileId: '',
+    tone: '',
+    sampleText: '',
+    pronunciationsText: '',
+    variants: [] as Array<{ language: string; voiceProfileId: string }>,
+  });
+  const [brandMessage, setBrandMessage] = React.useState('');
+  const [brandBusy, setBrandBusy] = React.useState(false);
+  const [brandPreviewLang, setBrandPreviewLang] = React.useState<Record<string, string>>({});
+  const [brandApplyFlow, setBrandApplyFlow] = React.useState<Record<string, string>>({});
 
   // library
   const [templates, setTemplates] = React.useState<any[]>([]);
@@ -1068,11 +1085,17 @@ export function Admin() {
   }, []);
 
   const reloadVoices = React.useCallback(async () => {
-    const res = await fetch('/api/voices');
-    if (res.ok) {
-      const data = await res.json();
+    const [voicesRes, brandRes] = await Promise.all([fetch('/api/voices'), fetch('/api/brand-voices')]);
+    if (voicesRes.ok) {
+      const data = await voicesRes.json();
       setVoiceProfiles(data.profiles || []);
       setVoiceEngines(data.engines || {});
+    }
+    if (brandRes.ok) {
+      const data = await brandRes.json();
+      setBrandVoices(Array.isArray(data.voices) ? data.voices : []);
+      setBrandTemplates(Array.isArray(data.templates) ? data.templates : []);
+      if (Array.isArray(data.languages) && data.languages.length) setBrandLanguages(data.languages);
     }
   }, []);
 
@@ -2365,7 +2388,18 @@ export function Admin() {
         consentConfirmedBy: '',
       });
       await reloadVoices();
-      setVoiceMessage('Voice profile created.');
+      const createdProfile = data.profile || {};
+      setVoiceMessage(
+        createdProfile.engine === 'zipvoice' && createdProfile.sampleDurationSeconds
+          ? `Voice profile created. Reference sample: ${createdProfile.sampleDurationSeconds}s${
+              createdProfile.sampleQuality === 'ideal'
+                ? ' (ideal 30–60 s length).'
+                : createdProfile.sampleQuality === 'short'
+                  ? ' (short — aim for 30–60 s for a better clone).'
+                  : ' (long — aim for 30–60 s for a better clone).'
+            }`
+          : 'Voice profile created.'
+      );
       flash('Voice profile saved');
     } catch (err) {
       setVoiceMessage(String((err as Error)?.message || err));
@@ -2420,6 +2454,146 @@ export function Admin() {
       setVoiceMessage('Playing preview…');
     } catch (err) {
       setVoiceMessage(String((err as Error)?.message || err));
+    }
+  };
+
+  const applyBrandTemplate = (templateId: string) => {
+    const template = brandTemplates.find((item: any) => item.id === templateId);
+    if (!template) return;
+    setBrandVoiceForm((prev) => ({
+      ...prev,
+      name: template.name || prev.name,
+      description: template.description || '',
+      language: template.language || 'en',
+      tone: template.tone || '',
+      sampleText: template.sampleText || '',
+      pronunciationsText: (template.pronunciations || []).map((p: any) => `${p.from} = ${p.to}`).join('\n'),
+    }));
+  };
+
+  const createBrandVoice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBrandMessage('');
+    if (!brandVoiceForm.name.trim()) {
+      setBrandMessage('Name is required.');
+      return;
+    }
+    let pronunciations: Array<{ from: string; to: string }> = [];
+    try {
+      pronunciations = brandVoiceForm.pronunciationsText
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const index = line.indexOf('=');
+          if (index < 0) throw new Error('Each pronunciation line must use: written = spoken');
+          return { from: line.slice(0, index).trim(), to: line.slice(index + 1).trim() };
+        });
+    } catch (err) {
+      setBrandMessage(String((err as Error)?.message || err));
+      return;
+    }
+    const variants = brandVoiceForm.variants
+      .filter((variant) => variant.language)
+      .map((variant) => ({
+        language: variant.language,
+        ...(variant.voiceProfileId ? { voiceProfileId: variant.voiceProfileId } : {}),
+      }));
+    setBrandBusy(true);
+    try {
+      const res = await fetch('/api/brand-voices', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: brandVoiceForm.name.trim(),
+          description: brandVoiceForm.description.trim() || undefined,
+          language: brandVoiceForm.language,
+          voiceProfileId: brandVoiceForm.voiceProfileId || undefined,
+          tone: brandVoiceForm.tone.trim() || undefined,
+          sampleText: brandVoiceForm.sampleText.trim() || undefined,
+          pronunciations,
+          variants,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setBrandVoiceForm({
+        name: '',
+        description: '',
+        language: 'en',
+        voiceProfileId: '',
+        tone: '',
+        sampleText: '',
+        pronunciationsText: '',
+        variants: [],
+      });
+      await reloadVoices();
+      setBrandMessage('Brand voice preset created.');
+      flash('Brand voice saved');
+    } catch (err) {
+      setBrandMessage(String((err as Error)?.message || err));
+    } finally {
+      setBrandBusy(false);
+    }
+  };
+
+  const deleteBrandVoice = async (voice: any) => {
+    if (!window.confirm(`Delete brand voice preset "${voice.name}"?`)) return;
+    try {
+      const res = await fetch(`/api/brand-voices/${encodeURIComponent(voice.id)}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      await reloadVoices();
+      flash('Brand voice preset deleted');
+    } catch (err) {
+      setBrandMessage(String((err as Error)?.message || err));
+    }
+  };
+
+  const previewBrandVoice = async (voice: any, language?: string) => {
+    setBrandMessage(`Creating a preview for ${voice.name}…`);
+    try {
+      const res = await fetch(`/api/brand-voices/${encodeURIComponent(voice.id)}/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          language: language || voice.language,
+          ...(voice.sampleText ? { text: voice.sampleText } : {}),
+        }),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => URL.revokeObjectURL(url);
+      await audio.play();
+      setBrandMessage(`Playing ${voice.name} preview…`);
+    } catch (err) {
+      setBrandMessage(String((err as Error)?.message || err));
+    }
+  };
+
+  const applyBrandVoice = async (voice: any) => {
+    const flowId = brandApplyFlow[voice.id];
+    if (!flowId) {
+      toast.error('Pick a demo to apply this brand voice to.');
+      return;
+    }
+    try {
+      const res = await fetch(`/api/brand-voices/${encodeURIComponent(voice.id)}/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ flowId, language: brandPreviewLang[voice.id] || voice.language }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) setFlows((prev) => prev.map((flow) => (flow.id === data.flow.id ? data.flow : flow)));
+      await reloadVoices();
+      flash(`Brand voice applied to ${data.flow?.name || 'demo'}`);
+    } catch (err) {
+      toast.error(String((err as Error)?.message || err));
     }
   };
 
@@ -5267,6 +5441,37 @@ export function Admin() {
                       ))}
                     </select>
                   </label>
+                  {brandVoices.length > 0 && (
+                    <label className="dash-field">
+                      <span>Brand voice preset (optional)</span>
+                      <select
+                        value=""
+                        onChange={(e) => {
+                          const voice = brandVoices.find((item: any) => item.id === e.target.value);
+                          if (!voice) return;
+                          const base = (value: string) => String(value || '').toLowerCase().split(/[-_]/)[0];
+                          const wanted = base(form.language);
+                          const variant = (voice.variants || []).find((item: any) => base(item.language) === wanted);
+                          const primary = wanted === base(voice.language);
+                          setForm({
+                            ...form,
+                            language: variant?.language || (primary ? voice.language : form.language),
+                            voiceProfileId: variant ? variant.voiceProfileId || '' : primary ? voice.voiceProfileId || '' : '',
+                            pronunciationsText: (voice.pronunciations || [])
+                              .map((p: any) => `${p.from} = ${p.to}`)
+                              .join('\n'),
+                          });
+                        }}
+                      >
+                        <option value="">Apply preset voice, language &amp; pronunciations…</option>
+                        {brandVoices.map((voice: any) => (
+                          <option key={voice.id} value={voice.id}>
+                            {voice.name} · {voice.language}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
                   <div className="dash-grid2">
                     <label className="dash-field">
                       <span>Pronunciation dictionary (one per line: written = spoken)</span>
@@ -8765,8 +8970,8 @@ export function Admin() {
           <>
             <header className="dash-head">
               <div>
-                <h1>Voices</h1>
-                <p className="dash-sub">Built-in voices and cloned voice profiles. Pick a profile in the demo editor to use it on calls and in exported videos.</p>
+                <h1>Voice Studio</h1>
+                <p className="dash-sub">Build voice profiles from a 30–60 s sample or a built-in voice, record consent, define brand pronunciations and save reusable brand voice presets with multilingual variants.</p>
               </div>
               <div className="dash-head-actions">
                 <button type="button" className="dash-btn ghost" onClick={() => void reloadVoices()}>
@@ -8906,7 +9111,7 @@ export function Admin() {
                   {voiceForm.engine === 'zipvoice' && (
                     <>
                       <label className="dash-field">
-                        <span>Reference audio (15–60 s clean voice, WAV/MP3/M4A/WebM)</span>
+                        <span>Reference sample (30–60 s clean voice, WAV/MP3/M4A/WebM)</span>
                         <input
                           type="file"
                           accept="audio/*"
@@ -8927,7 +9132,7 @@ export function Admin() {
                           }}
                         />
                         <span className="dash-muted small">
-                          {voiceForm.audioName ? `Selected: ${voiceForm.audioName}` : 'A file is required to clone a voice.'}
+                          {voiceForm.audioName ? `Selected: ${voiceForm.audioName}` : 'Upload a 30–60 s clean sample with one speaker; shorter samples are accepted but clone less reliably.'}
                         </span>
                       </label>
                       <label className="dash-field">
@@ -8994,6 +9199,16 @@ export function Admin() {
                           ) : p.consent?.confirmed ? (
                             <div className="dash-muted small">Consent confirmed by {p.consent.confirmedBy || 'workspace'} · {fmtDate(p.consent.confirmedAt || p.createdAt)}</div>
                           ) : null}
+                          {p.sampleDurationSeconds ? (
+                            <div className="dash-muted small">
+                              Reference sample: {p.sampleDurationSeconds}s ·{' '}
+                              {p.sampleQuality === 'ideal'
+                                ? 'ideal 30–60 s'
+                                : p.sampleQuality === 'short'
+                                  ? 'short — aim for 30–60 s'
+                                  : 'long — aim for 30–60 s'}
+                            </div>
+                          ) : null}
                           {p.referenceText ? (
                             <div className="dash-muted small">Reference: {p.referenceText.slice(0, 120)}</div>
                           ) : null}
@@ -9013,6 +9228,277 @@ export function Admin() {
                         </div>
                       </li>
                     ))}
+                  </ul>
+                )}
+              </section>
+            </div>
+            <div className="dash-grid2 cards brand-voice-grid">
+              <section className="dash-card">
+                <h3>New brand voice preset</h3>
+                <p className="dash-muted small">
+                  A preset bundles a chosen voice, tone, pronunciation dictionary and multilingual variants. Apply it to a demo in one click.
+                </p>
+                <form onSubmit={createBrandVoice} className="dash-form">
+                  <label className="dash-field">
+                    <span>Start from a template (optional)</span>
+                    <select
+                      defaultValue=""
+                      onChange={(e) => {
+                        applyBrandTemplate(e.target.value);
+                        e.currentTarget.value = '';
+                      }}
+                    >
+                      <option value="">Choose a template…</option>
+                      {brandTemplates.map((t: any) => (
+                        <option key={t.id} value={t.id}>
+                          {t.name} · {t.language}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <div className="dash-grid2">
+                    <label className="dash-field">
+                      <span>Name</span>
+                      <input
+                        required
+                        value={brandVoiceForm.name}
+                        onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, name: e.target.value })}
+                        placeholder="Product expert, Executive brief..."
+                      />
+                    </label>
+                    <label className="dash-field">
+                      <span>Primary language</span>
+                      <select
+                        value={brandVoiceForm.language}
+                        onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, language: e.target.value })}
+                      >
+                        {brandLanguages.map((l) => (
+                          <option key={l} value={l}>{l}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+                  <div className="dash-grid2">
+                    <label className="dash-field">
+                      <span>Primary voice profile</span>
+                      <select
+                        value={brandVoiceForm.voiceProfileId}
+                        onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, voiceProfileId: e.target.value })}
+                      >
+                        <option value="">System default voice (Kokoro/Piper)</option>
+                        {voiceProfiles.map((p: any) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} · {p.engine} · {p.language}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="dash-field">
+                      <span>Tone</span>
+                      <input
+                        value={brandVoiceForm.tone}
+                        onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, tone: e.target.value })}
+                        placeholder="Warm, concise, consultative"
+                      />
+                    </label>
+                  </div>
+                  <label className="dash-field">
+                    <span>Description (optional)</span>
+                    <input
+                      value={brandVoiceForm.description}
+                      onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, description: e.target.value })}
+                      placeholder="When to use this voice..."
+                    />
+                  </label>
+                  <label className="dash-field">
+                    <span>Brand pronunciations (one per line: written = spoken)</span>
+                    <textarea
+                      rows={3}
+                      value={brandVoiceForm.pronunciationsText}
+                      onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, pronunciationsText: e.target.value })}
+                      placeholder={'Remona = Reh-MOH-nah\nROI = return on investment'}
+                    />
+                  </label>
+                  <label className="dash-field">
+                    <span>Preview / sample line (optional)</span>
+                    <textarea
+                      rows={2}
+                      value={brandVoiceForm.sampleText}
+                      onChange={(e) => setBrandVoiceForm({ ...brandVoiceForm, sampleText: e.target.value })}
+                      placeholder="What the Preview button should say..."
+                    />
+                  </label>
+                  <div className="dash-inline-panel">
+                    <div className="dash-inline-title">Multilingual variants</div>
+                    <div className="dash-hint">
+                      Add a language and optional voice profile. Variants share the same pronunciation dictionary and can be previewed or applied independently.
+                    </div>
+                    {brandVoiceForm.variants.map((variant, index) => (
+                      <div className="brand-variant-row" key={index}>
+                        <select
+                          value={variant.language}
+                          aria-label="Variant language"
+                          onChange={(e) => {
+                            const next = [...brandVoiceForm.variants];
+                            next[index] = { ...next[index], language: e.target.value };
+                            setBrandVoiceForm({ ...brandVoiceForm, variants: next });
+                          }}
+                        >
+                          {brandLanguages.map((l) => (
+                            <option key={l} value={l}>{l}</option>
+                          ))}
+                        </select>
+                        <select
+                          value={variant.voiceProfileId}
+                          aria-label="Variant voice profile"
+                          onChange={(e) => {
+                            const next = [...brandVoiceForm.variants];
+                            next[index] = { ...next[index], voiceProfileId: e.target.value };
+                            setBrandVoiceForm({ ...brandVoiceForm, variants: next });
+                          }}
+                        >
+                          <option value="">System default voice</option>
+                          {voiceProfiles.map((p: any) => (
+                            <option key={p.id} value={p.id}>
+                              {p.name} · {p.engine} · {p.language}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          className="dash-btn sm danger"
+                          onClick={() =>
+                            setBrandVoiceForm({
+                              ...brandVoiceForm,
+                              variants: brandVoiceForm.variants.filter((_, i) => i !== index),
+                            })
+                          }
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                    <div>
+                      <button
+                        type="button"
+                        className="dash-btn sm"
+                        onClick={() => {
+                          const nextLanguage =
+                            brandLanguages.find(
+                              (l) =>
+                                l !== brandVoiceForm.language &&
+                                !brandVoiceForm.variants.some((v) => v.language === l)
+                            ) || 'sr';
+                          setBrandVoiceForm({
+                            ...brandVoiceForm,
+                            variants: [...brandVoiceForm.variants, { language: nextLanguage, voiceProfileId: '' }],
+                          });
+                        }}
+                      >
+                        Add variant
+                      </button>
+                    </div>
+                  </div>
+                  {brandMessage && <div className="dash-muted small">{brandMessage}</div>}
+                  <button type="submit" className="dash-btn primary" disabled={brandBusy}>
+                    {brandBusy ? 'Saving…' : 'Create brand voice preset'}
+                  </button>
+                </form>
+              </section>
+              <section className="dash-card">
+                <h3>Brand voice presets ({brandVoices.length})</h3>
+                {brandVoices.length === 0 ? (
+                  <div className="dash-empty small">No brand voice presets yet. Start from a template on the left.</div>
+                ) : (
+                  <ul className="brand-voice-list">
+                    {brandVoices.map((voice: any) => {
+                      const profile = voiceProfiles.find((p: any) => p.id === voice.voiceProfileId);
+                      const languages = Array.from(
+                        new Set([voice.language, ...(voice.variants || []).map((v: any) => v.language)].filter(Boolean))
+                      );
+                      const previewLang = brandPreviewLang[voice.id] || voice.language;
+                      return (
+                        <li key={voice.id} className="brand-voice-item">
+                          <div className="brand-voice-head">
+                            <div>
+                              <strong>{voice.name}</strong>{' '}
+                              <span className="dash-badge subtle">{voice.language}</span>{' '}
+                              {voice.tone && <span className="dash-badge subtle">{voice.tone}</span>}
+                            </div>
+                            <div className="dash-rec-actions">
+                              <select
+                                value={previewLang}
+                                onChange={(e) => setBrandPreviewLang({ ...brandPreviewLang, [voice.id]: e.target.value })}
+                                aria-label="Preview language"
+                              >
+                                {languages.map((lang: any) => (
+                                  <option key={lang} value={lang}>{lang}</option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void previewBrandVoice(voice, previewLang)}
+                              >
+                                Preview
+                              </button>
+                              <button type="button" className="dash-btn sm danger" onClick={() => void deleteBrandVoice(voice)}>
+                                Delete
+                              </button>
+                            </div>
+                          </div>
+                          {voice.description && <div className="dash-muted small">{voice.description}</div>}
+                          <div className="dash-muted small">
+                            Voice: {profile ? `${profile.name} · ${profile.engine} · ${profile.language}` : 'System default (Kokoro/Piper)'}
+                          </div>
+                          {voice.pronunciations?.length > 0 && (
+                            <div className="brand-voice-meta">
+                              {voice.pronunciations.map((p: any, i: number) => (
+                                <span className="dash-chip" key={i}>
+                                  {p.from} → {p.to}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {voice.variants?.length > 0 && (
+                            <div className="brand-voice-variants">
+                              {voice.variants.map((variant: any, i: number) => {
+                                const variantProfile = voiceProfiles.find((p: any) => p.id === variant.voiceProfileId);
+                                return (
+                                  <span className="dash-chip" key={i}>
+                                    {variant.language} · {variantProfile ? variantProfile.name : 'system default'}
+                                  </span>
+                                );
+                              })}
+                            </div>
+                          )}
+                          <div className="brand-voice-apply">
+                            <select
+                              value={brandApplyFlow[voice.id] || ''}
+                              onChange={(e) => setBrandApplyFlow({ ...brandApplyFlow, [voice.id]: e.target.value })}
+                              aria-label="Demo to apply brand voice"
+                            >
+                              <option value="">Choose demo…</option>
+                              {flows
+                                .filter((flow) => flow.status !== 'archived')
+                                .map((flow) => (
+                                  <option key={flow.id} value={flow.id}>
+                                    {flow.name}
+                                  </option>
+                                ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="dash-btn sm"
+                              onClick={() => void applyBrandVoice(voice)}
+                              disabled={!brandApplyFlow[voice.id]}
+                            >
+                              Apply to demo
+                            </button>
+                          </div>
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </section>
