@@ -303,6 +303,8 @@ function isPublicApi(req: any): boolean {
   if (url === '/api/health' || url === '/api/tts' || url === '/api/stt' || url === '/api/qr' || url === '/api/billing/webhook') return true;
   if (url.startsWith('/api/d/') || url.startsWith('/api/v1/') || url.startsWith('/api/public/')) return true;
   if (url === '/api/crm/events') return true;
+  if (url === '/api/gallery' && req.method === 'GET') return true;
+  if (url === '/api/change-requests' && req.method === 'POST') return true;
   if (url.startsWith('/api/portal/')) return true;
   if (url.startsWith('/api/marketplace/')) return true;
   if (url.startsWith('/api/trust/')) return true;
@@ -331,6 +333,8 @@ app.addHook('onRequest', async (req, reply) => {
       rule = { bucket: 'auth', limit: config.rateLimitAuthPerMin };
     } else if (method === 'POST' && /^\/api\/sessions\/[^/]+\/lead$/.test(url)) {
       rule = { bucket: 'leads', limit: config.rateLimitLeadsPerMin };
+    } else if (method === 'POST' && url === '/api/change-requests') {
+      rule = { bucket: 'change-requests', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/api\/marketplace\/templates\/[^/]+\/reviews$/.test(url)) {
       rule = { bucket: 'reviews', limit: config.rateLimitReviewsPerMin };
     } else if (method === 'POST' && /^\/api\/sessions\/[^/]+\/consent$/.test(url)) {
