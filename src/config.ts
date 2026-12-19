@@ -49,6 +49,14 @@ export const config = {
   /** Poll the shared Postgres state row for writes from other instances (0 = off). */
   pgSyncIntervalMs: Math.max(0, Number(process.env.REMONA_PG_SYNC_INTERVAL_MS || 5000)),
   whisperUrl: (process.env.WHISPER_URL || process.env.WHISPER_BASE_URL || 'http://127.0.0.1:8087').replace(/\/$/, ''),
+  /** auto = local Whisper first with cloud fallback; local = only WHISPER_URL; openai = OpenAI transcription API first; off = local only. */
+  sttCloudProvider: offline ? 'off' : String(process.env.STT_CLOUD_PROVIDER || 'auto').toLowerCase(),
+  openaiSttApiKey: offline
+    ? ''
+    : process.env.OPENAI_STT_API_KEY ||
+      (String(process.env.STT_CLOUD_PROVIDER || '').toLowerCase() === 'openai' ? process.env.OPENAI_API_KEY || '' : ''),
+  openaiSttBaseUrl: (process.env.OPENAI_STT_BASE_URL || 'https://api.openai.com/v1').replace(/\/$/, ''),
+  openaiSttModel: process.env.OPENAI_STT_MODEL || 'whisper-1',
   sttHotwords: String(process.env.STT_HOTWORDS || process.env.REMONA_STT_HOTWORDS || '')
     .split(/[,\n]/)
     .map((w) => w.trim())

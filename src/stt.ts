@@ -2,6 +2,25 @@ import { config } from './config.js';
 
 let probeCache: { at: number; available: boolean } | null = null;
 
+export type CloudSttProvider = 'openai';
+
+function cloudSttProvider(): CloudSttProvider | null {
+  const mode = String(config.sttCloudProvider || 'auto').toLowerCase();
+  if (mode === 'off' || mode === 'local') return null;
+  if (mode === 'openai') return config.openaiSttApiKey ? 'openai' : null;
+  if (mode === 'auto') return config.openaiSttApiKey ? 'openai' : null;
+  return null;
+}
+
+export function sttCloudInfo() {
+  const provider = cloudSttProvider();
+  return {
+    provider,
+    configured: Boolean(provider),
+    model: provider === 'openai' ? config.openaiSttModel : null,
+  };
+}
+
 function baseLang(language?: string): string {
   return String(language || 'en')
     .toLowerCase()
@@ -20,6 +39,7 @@ function extensionFor(mime: string): string {
 
 /** Probe the local whisper.cpp server (cached for a few seconds). */
 export async function sttAvailable(force = false): Promise<boolean> {
+  if (cloudSttProvider()) return true;
   if (!config.whisperUrl) return false;
   if (!force && probeCache && Date.now() - probeCache.at < 10_000) return probeCache.available;
   try {
@@ -34,10 +54,10 @@ export async function sttAvailable(force = false): Promise<boolean> {
 }
 
 export function sttConfigured(): boolean {
-  return Boolean(config.whisperUrl);
+  return Boolean(cloudSttProvider() || config.whisperUrl);
 }
 
-export async function transcribeAudio(
+async function transcribeLocal(
   audio: Buffer,
   mime: string,
   language?: string,
@@ -67,4 +87,67 @@ export async function transcribeAudio(
   }
   const data = (await res.json()) as { text?: string; language?: string };
   return { text: String(data.text || '').replace(/\s+/g, ' ').trim(), ...(data.language ? { language: data.language } : {}) };
+}
+
+async function transcribeCloud(
+  provider: CloudSttProvider,
+  audio: Buffer,
+  mime: string,
+  language?: string,
+  hotwords?: string[]
+): Promise<{ text: string; language?: string }> {
+  if (!audio.length) throw new Error('Empty audio');
+  const ext = extensionFor(mime);
+  const type = mime || 'audio/webm';
+  const arrayBuffer = audio.buffer.slice(audio.byteOffset, audio.byteOffset + audio.byteLength) as ArrayBuffer;
+  const form = new FormData();
+  form.append('file', new Blob([arrayBuffer], { type }), `speech.${ext}`);
+  form.append('model', config.openaiSttModel);
+  form.append('response_format', 'json');
+  const lang = baseLang(language);
+  if (lang) form.append('language', lang);
+  const words = (hotwords || []).map((w) => String(w || '').trim()).filter(Boolean).slice(0, 50);
+  if (words.length) form.append('prompt', `Important names and terms: ${words.join(', ')}.`);
+  const baseUrl = provider === 'openai' ? config.openaiSttBaseUrl : 'https://api.openai.com/v1';
+  const res = await fetch(`${baseUrl}/audio/transcriptions`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${config.openaiSttApiKey}` },
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`STT ${provider} HTTP ${res.status}: ${body.slice(0, 200)}`);
+  }
+  const data = (await res.json()) as { text?: string; language?: string };
+  return { text: String(data.text || '').replace(/\s+/g, ' ').trim(), ...(data.language ? { language: data.language } : { language }) };
+}
+
+export async function transcribeAudio(
+  audio: Buffer,
+  mime: string,
+  language?: string,
+  hotwords?: string[]
+): Promise<{ text: string; language?: string }> {
+  if (!audio.length) throw new Error('Empty audio');
+  const cloud = cloudSttProvider();
+  const mode = String(config.sttCloudProvider || 'auto').toLowerCase();
+  if (cloud && mode === 'openai') {
+    try {
+      return await transcribeCloud(cloud, audio, mime, language, hotwords);
+    } catch (err) {
+      if (config.whisperUrl) return transcribeLocal(audio, mime, language, hotwords);
+      throw err;
+    }
+  }
+  if (config.whisperUrl) {
+    try {
+      return await transcribeLocal(audio, mime, language, hotwords);
+    } catch (err) {
+      if (cloud) return transcribeCloud(cloud, audio, mime, language, hotwords);
+      throw err;
+    }
+  }
+  if (cloud) return transcribeCloud(cloud, audio, mime, language, hotwords);
+  throw new Error('STT is not configured (set WHISPER_URL or OPENAI_STT_API_KEY with STT_CLOUD_PROVIDER=openai)');
 }

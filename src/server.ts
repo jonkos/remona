@@ -15,7 +15,7 @@ import { postSlack, slackConfigured } from './slack.js';
 import { enforceRateLimit } from './ratelimit.js';
 import { signMediaUrl, verifyMediaRequest } from './media.js';
 import { deleteObject, getObject, mirrorFileToS3, objectStorageConfigured, objectStorageInfo } from './object-storage.js';
-import { sttAvailable, sttConfigured, transcribeAudio } from './stt.js';
+import { sttAvailable, sttCloudInfo, sttConfigured, transcribeAudio } from './stt.js';
 import { DemoAgent } from './agent.js';
 import { runMeetingBot } from './meeting-bot.js';
 import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
@@ -2094,7 +2094,7 @@ app.get('/api/health', async (req) => ({
     tokenMeterEventName: config.stripeTokenMeterEventName,
     seatMetering: stripeSeatSyncConfigured(),
   },
-  stt: { configured: sttConfigured(), enabled: await sttAvailable(), engine: 'whisper' },
+  stt: { configured: sttConfigured(), enabled: await sttAvailable(), engine: sttCloudInfo().configured ? 'cloud+whisper' : 'whisper', cloud: sttCloudInfo() },
   tracing: { requestIdHeader: 'x-request-id' },
   monitoring: {
     uptimeSeconds: Math.round(process.uptime()),
@@ -2111,7 +2111,7 @@ app.get('/api/health', async (req) => ({
     enabled: config.meetingBotEnabled,
     intervalMs: config.meetingBotIntervalMs,
     joinTimeoutMs: config.meetingBotJoinTimeoutMs,
-    features: { chat: true, audio: true, screenShare: true, transcribe: Boolean(config.whisperUrl) },
+    features: { chat: true, audio: true, screenShare: true, transcribe: sttConfigured() },
   },
   media: { objectStorage: objectStorageInfo() },
 }));
