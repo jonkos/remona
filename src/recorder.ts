@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { config } from './config.js';
+import { normalizeRedactionEntities, piiRedactionInit, redactText } from './redaction.js';
 import type { Flow, ScreenDriftResult, ScreenHotspot, ScreenRecord } from './types.js';
 
 export type RecordAction = {
@@ -26,6 +27,9 @@ export type RecordScreensInput = {
   maxScreens?: number;
   waitMs?: number;
   allowedOrigins?: string[];
+  /** Blur PII in captured screenshots and redact captured text/hotspot labels. */
+  redactPii?: boolean;
+  redactionEntities?: unknown;
 };
 
 const CLICKABLE =
@@ -187,6 +191,10 @@ export async function recordScreens(input: RecordScreensInput): Promise<{
     const storageState =
       input.storageState && typeof input.storageState === 'object' ? input.storageState : undefined;
     const context = await browser.newContext({ viewport, storageState: storageState as any });
+    const redactionEntities = input.redactPii ? normalizeRedactionEntities(input.redactionEntities) : [];
+    if (input.redactPii) {
+      await context.addInitScript(piiRedactionInit, redactionEntities);
+    }
     if (input.cookies?.length && !input.storageState) {
       // addCookies is more forgiving than the storageState validator: allow a
       // plain exported cookie list without requiring an explicit url field.
@@ -301,14 +309,18 @@ export async function recordScreens(input: RecordScreensInput): Promise<{
           const buf = await page.screenshot({ type: 'jpeg', quality: 78 });
           const file = `map-${randomBytes(6).toString('hex')}.jpg`;
           fs.writeFileSync(path.join(dir, file), buf);
-          const hotspots = await extractHotspots(page);
-          const title = cleanText(action.title || meta.title).slice(0, 100) || `Screen ${i + 1}`;
+          let hotspots = await extractHotspots(page);
+          const redact = (value: string) => (input.redactPii ? redactText(value, redactionEntities).text : value);
+          const title = redact(cleanText(action.title || meta.title).slice(0, 100)) || `Screen ${i + 1}`;
+          const caption = redact(cleanText(action.caption || meta.caption).slice(0, 600));
+          const text = redact(String(meta.text || ''));
+          if (input.redactPii) hotspots = hotspots.map((hotspot) => ({ ...hotspot, label: redact(hotspot.label) }));
           screens.push({
             id: `screen-${screens.length + 1}`,
             title,
             image: `/images/${file}`,
-            caption: cleanText(action.caption || meta.caption).slice(0, 600),
-            text: meta.text,
+            caption,
+            text,
             url: page.url(),
             hotspots,
           });

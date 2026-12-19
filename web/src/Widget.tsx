@@ -23,6 +23,7 @@ type PublicFlow = {
   links?: { label: string; url: string }[];
   branches?: { id: string; label: string; description?: string; task?: string }[];
   qualify?: { questions: string[]; ready_when?: string; ready_link?: string; other_link?: string } | null;
+  consent?: { required: boolean; text: string; version: string };
   branding?: {
     brandName?: string;
     logoUrl?: string;
@@ -195,6 +196,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const [language, setLanguage] = React.useState('en');
   const [email, setEmail] = React.useState(urlCtx.visitor.email || '');
   const [emailError, setEmailError] = React.useState('');
+  const [consentGiven, setConsentGiven] = React.useState(false);
   const [elapsed, setElapsed] = React.useState(0);
   const [callStartedAt, setCallStartedAt] = React.useState<number | null>(null);
   const [cursor, setCursor] = React.useState<{ x: number; y: number; click: boolean; at: number } | null>(null);
@@ -280,7 +282,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const shellRef = React.useRef<HTMLDivElement | null>(null);
   const imgWrapRef = React.useRef<HTMLDivElement | null>(null);
   const bottomRef = React.useRef<HTMLDivElement | null>(null);
-  const startCallRef = React.useRef<(withMic: boolean) => void>(() => {});
+  const startCallRef = React.useRef<(withMic: boolean) => void | Promise<void>>(() => {});
   const endCallRef = React.useRef<() => void>(() => {});
   const sendMessageRef = React.useRef<(text: string) => void>(() => {});
   const cursorTimerRef = React.useRef<number | null>(null);
@@ -624,6 +626,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
     setPhase('lobby');
     phaseRef.current = 'lobby';
     setSelectedBranch('');
+    setConsentGiven(false);
     setAgentStatus('starting');
 
     (async () => {
@@ -1182,11 +1185,15 @@ export function Widget({ flowKey }: { flowKey: string }) {
     }
   };
 
-  const startCall = (withMic: boolean) => {
+  const startCall = async (withMic: boolean) => {
     const f = flowRef.current;
     const ws = wsRef.current;
     if (!f || !ws || ws.readyState !== WebSocket.OPEN) {
       setErrorMsg('The demo is not ready yet — one moment.');
+      return;
+    }
+    if (f.consent?.required && !consentGiven) {
+      setErrorMsg('Please confirm the recording consent to start the demo.');
       return;
     }
     const typedEmail = email.trim();
@@ -1198,6 +1205,34 @@ export function Widget({ flowKey }: { flowKey: string }) {
       visitorRef.current = { ...visitorRef.current, email: typedEmail };
     }
     setEmailError('');
+    if (f.consent?.required && sessionIdRef.current) {
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sessionIdRef.current)}/consent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            purpose: 'recording',
+            ...(visitorRef.current.email ? { email: visitorRef.current.email } : {}),
+            ...(visitorRef.current.name ? { name: visitorRef.current.name } : {}),
+            ...(visitorRef.current.company ? { company: visitorRef.current.company } : {}),
+            statement: f.consent.text,
+            version: f.consent.version,
+          }),
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => ({}));
+          setErrorMsg(data.error || 'Could not record your consent. Please try again.');
+          return;
+        }
+      } catch {
+        setErrorMsg('Could not record your consent. Please try again.');
+        return;
+      }
+      if (ws.readyState !== WebSocket.OPEN) {
+        setErrorMsg('The demo disconnected while recording consent. Reload and try again.');
+        return;
+      }
+    }
     // Unlock audio + create the analyser context inside the Start click gesture.
     ensureAudioContext();
     const now = Date.now();
@@ -1564,20 +1599,33 @@ export function Widget({ flowKey }: { flowKey: string }) {
                 {emailError && <div className="od-inline-error">{emailError}</div>}
               </div>
             )}
+            {flow?.consent?.required && (
+              <label className="od-consent">
+                <input
+                  type="checkbox"
+                  checked={consentGiven}
+                  onChange={(e) => {
+                    setConsentGiven(e.target.checked);
+                    if (e.target.checked) setErrorMsg('');
+                  }}
+                />
+                <span>{flow.consent.text}</span>
+              </label>
+            )}
             <div className="od-lobby-actions">
               <button
                 type="button"
                 className="od-btn od-btn-primary"
-                disabled={!agentReady}
-                onClick={() => startCall(true)}
+                disabled={!agentReady || Boolean(flow?.consent?.required && !consentGiven)}
+                onClick={() => void startCall(true)}
               >
                 {agentReady ? '▶ Start the demo' : 'Preparing demo…'}
               </button>
               <button
                 type="button"
                 className="od-btn od-btn-ghost"
-                disabled={!agentReady}
-                onClick={() => startCall(false)}
+                disabled={!agentReady || Boolean(flow?.consent?.required && !consentGiven)}
+                onClick={() => void startCall(false)}
               >
                 Start without a microphone
               </button>

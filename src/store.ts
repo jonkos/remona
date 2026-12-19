@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from './config.js';
@@ -51,11 +51,22 @@ import type {
   MarketplaceAuthorProfile,
   MarketplaceReview,
   MarketplaceCollection,
+  ConsentPurpose,
+  ConsentRecord,
+  RedactionEntityType,
+  SessionRedaction,
+  TeamPrivacySettings,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
 import { normalizeLeadRouting } from './routing.js';
 import { normalizeGoldenQuestions } from './evals.js';
+import {
+  DEFAULT_RECORDING_CONSENT_TEXT,
+  DEFAULT_RECORDING_CONSENT_VERSION,
+  normalizeRedactionEntities,
+  redactText,
+} from './redaction.js';
 import { invitableRole, normalizeRole } from './roles.js';
 
 type Db = {
@@ -81,6 +92,7 @@ type Db = {
   meetings: Meeting[];
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
+  consents: ConsentRecord[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -132,6 +144,7 @@ const COLLECTION_KEYS: Record<string, string> = {
   meetings: 'id',
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
+  consents: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -341,9 +354,41 @@ function normalizeTeamBranding(raw: any): TeamBranding | undefined {
   if (raw.logoUrl) out.logoUrl = String(raw.logoUrl).slice(0, 2000);
   if (raw.primaryColor) out.primaryColor = String(raw.primaryColor).slice(0, 20);
   if (raw.accentColor) out.accentColor = String(raw.accentColor).slice(0, 20);
-  if (raw.supportEmail) out.supportEmail = String(raw.supportEmail).slice(0, 200);
+  if (raw.supportEmail) out.supportEmail = String(raw.supportEmail).slice(0,200);
   if (raw.hidePoweredBy !== undefined) out.hidePoweredBy = Boolean(raw.hidePoweredBy);
   return Object.keys(out).length ? out : undefined;
+}
+
+function normalizeTeamPrivacy(raw: any): TeamPrivacySettings | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: TeamPrivacySettings = {};
+  if (raw.redactionEnabled !== undefined) out.redactionEnabled = Boolean(raw.redactionEnabled);
+  if (raw.redactTranscripts !== undefined) out.redactTranscripts = Boolean(raw.redactTranscripts);
+  if (raw.redactRecordings !== undefined) out.redactRecordings = Boolean(raw.redactRecordings);
+  if (raw.redactionEntities !== undefined) out.redactionEntities = normalizeRedactionEntities(raw.redactionEntities);
+  if (raw.requireConsentForRecording !== undefined) out.requireConsentForRecording = Boolean(raw.requireConsentForRecording);
+  if (raw.consentText !== undefined) {
+    const text = String(raw.consentText || '').trim().slice(0, 2000);
+    if (text) out.consentText = text;
+    else out.consentText = DEFAULT_RECORDING_CONSENT_TEXT;
+  }
+  if (raw.consentVersion !== undefined) out.consentVersion = String(raw.consentVersion || DEFAULT_RECORDING_CONSENT_VERSION).slice(0, 40);
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Effective privacy settings with safe defaults for consumers. */
+export function effectiveTeamPrivacy(teamId: string): Required<Pick<TeamPrivacySettings, 'redactionEnabled' | 'redactTranscripts' | 'redactRecordings' | 'redactionEntities' | 'requireConsentForRecording' | 'consentText' | 'consentVersion'>> {
+  const privacy = getTeam(teamId)?.privacy || {};
+  const enabled = Boolean(privacy.redactionEnabled);
+  return {
+    redactionEnabled: enabled,
+    redactTranscripts: enabled && privacy.redactTranscripts !== false,
+    redactRecordings: enabled && privacy.redactRecordings !== false,
+    redactionEntities: normalizeRedactionEntities(privacy.redactionEntities),
+    requireConsentForRecording: Boolean(privacy.requireConsentForRecording),
+    consentText: privacy.consentText || DEFAULT_RECORDING_CONSENT_TEXT,
+    consentVersion: privacy.consentVersion || DEFAULT_RECORDING_CONSENT_VERSION,
+  };
 }
 
 function normalizeMarketplace(raw: any): FlowMarketplace | undefined {
@@ -505,6 +550,7 @@ function normalizeTeam(raw: any): Team | null {
   const customDomains = normalizeCustomDomains(raw.customDomains);
   const reporting = normalizeReporting(raw.reporting);
   const marketplaceAuthor = normalizeMarketplaceAuthor(raw.marketplaceAuthor);
+  const privacy = normalizeTeamPrivacy(raw.privacy);
   const metering =
     raw.metering && typeof raw.metering === 'object' && raw.metering.periodStart
       ? {
@@ -580,6 +626,7 @@ function normalizeTeam(raw: any): Team | null {
     ...(customDomains ? { customDomains } : {}),
     ...(reporting ? { reporting } : {}),
     ...(marketplaceAuthor ? { marketplaceAuthor } : {}),
+    ...(privacy ? { privacy } : {}),
     ...(raw.dataRetentionDays !== undefined && Number.isFinite(Number(raw.dataRetentionDays)) ? { dataRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(raw.dataRetentionDays)))) } : {}),
     createdAt: raw.createdAt || now(),
   };
@@ -1428,6 +1475,33 @@ function load(): Db {
           ...(t.revokedAt ? { revokedAt: String(t.revokedAt) } : {}),
         })) as OAuthToken[]
       : [],
+    consents: Array.isArray(loaded?.consents)
+      ? (loaded!.consents as any[])
+          .filter((c) => c && c.id && c.teamId)
+          .map((c) => ({
+            id: String(c.id),
+            teamId: String(c.teamId),
+            token: String(c.token || randomBytes(24).toString('hex')),
+            purpose: ['recording', 'transcript', 'ai_processing', 'marketing'].includes(c.purpose) ? c.purpose : 'recording',
+            status: c.status === 'revoked' ? 'revoked' : 'granted',
+            ...(c.subjectEmail ? { subjectEmail: String(c.subjectEmail).toLowerCase().slice(0, 240) } : {}),
+            ...(c.subjectName ? { subjectName: String(c.subjectName).slice(0, 160) } : {}),
+            ...(c.subjectCompany ? { subjectCompany: String(c.subjectCompany).slice(0, 160) } : {}),
+            ...(c.sessionId ? { sessionId: String(c.sessionId) } : {}),
+            ...(c.demoId ? { demoId: String(c.demoId) } : {}),
+            statement: String(c.statement || DEFAULT_RECORDING_CONSENT_TEXT).slice(0, 2000),
+            version: String(c.version || DEFAULT_RECORDING_CONSENT_VERSION).slice(0, 40),
+            method: ['web_form', 'api', 'imported', 'voice'].includes(c.method) ? c.method : 'api',
+            grantedAt: String(c.grantedAt || now()),
+            ...(c.revokedAt ? { revokedAt: String(c.revokedAt) } : {}),
+            ...(c.revokedBy ? { revokedBy: String(c.revokedBy).slice(0, 160) } : {}),
+            ...(c.expiresAt ? { expiresAt: String(c.expiresAt) } : {}),
+            ...(c.ip ? { ip: String(c.ip).slice(0, 80) } : {}),
+            ...(c.userAgent ? { userAgent: String(c.userAgent).slice(0, 300) } : {}),
+            proofHash: String(c.proofHash || ''),
+            ...(c.note ? { note: String(c.note).slice(0, 1000) } : {}),
+          })) as ConsentRecord[]
+      : [],
   };
   save();
   return db;
@@ -1943,6 +2017,37 @@ export function endSession(sessionId: string) {
   s.durationSeconds = Math.max(0, Math.round((ended - started) / 1000));
   const hasAssistant = s.transcript.some((t) => t.role === 'assistant');
   s.completed = hasAssistant && s.durationSeconds >= 3;
+  const privacy = effectiveTeamPrivacy(s.teamId);
+  if (privacy.redactionEnabled) {
+    const counts: Record<string, number> = {};
+    let total = 0;
+    const run = (value: string): string => {
+      const result = redactText(value, privacy.redactionEntities);
+      for (const [key, count] of Object.entries(result.counts)) counts[key] = (counts[key] || 0) + count;
+      total += result.total;
+      return result.text;
+    };
+    if (privacy.redactTranscripts) {
+      for (const entry of s.transcript) entry.text = run(entry.text);
+      if (s.answers) s.answers = s.answers.map((a) => ({ question: run(a.question), answer: run(a.answer) }));
+      if (s.recap) {
+        s.recap = { ...s.recap, subject: run(s.recap.subject), body: run(s.recap.body) };
+      }
+      if (s.followUp) {
+        s.followUp = { ...s.followUp, subject: run(s.followUp.subject), body: run(s.followUp.body) };
+      }
+    }
+    const redaction: SessionRedaction = {
+      at: now(),
+      transcripts: privacy.redactTranscripts,
+      recording: privacy.redactRecordings,
+      entities: privacy.redactionEntities,
+      counts,
+      total,
+      recordingMode: privacy.redactRecordings ? 'capture' : 'none',
+    };
+    s.redaction = redaction;
+  }
   s.summary = buildSummary(s);
   const flow = getFlow(s.flowId);
   if (flow) {
@@ -2868,6 +2973,11 @@ export function updateTeam(id: string, patch: Partial<Team>): Team | undefined {
     if (author) team.marketplaceAuthor = author;
     else delete team.marketplaceAuthor;
   }
+  if (patch.privacy !== undefined) {
+    const privacy = normalizeTeamPrivacy({ ...(team.privacy || {}), ...(patch.privacy || {}) });
+    if (privacy) team.privacy = privacy;
+    else delete team.privacy;
+  }
   if (patch.dataRetentionDays !== undefined) {
     if ((patch.dataRetentionDays as any) === null) delete team.dataRetentionDays;
     else {
@@ -3131,6 +3241,258 @@ export function deleteSessionsByEmail(email: string, teamId?: string): { session
   const ids = new Set(sessions.map((s) => s.id));
   removeSessionsByIds(ids);
   return { sessions: ids.size, sessionIds: [...ids] };
+}
+
+/* ---------------- F10: consent vault and redaction helpers ---------------- */
+
+function consentProofHash(input: {
+  teamId: string;
+  purpose: string;
+  subjectEmail?: string;
+  subjectName?: string;
+  statement: string;
+  version: string;
+  grantedAt: string;
+  ip?: string;
+  userAgent?: string;
+}): string {
+  const canonical = [
+    input.teamId,
+    input.purpose,
+    input.subjectEmail || '',
+    input.subjectName || '',
+    input.statement,
+    input.version,
+    input.grantedAt,
+    input.ip || '',
+    input.userAgent || '',
+  ].join('|');
+  return createHash('sha256').update(canonical).digest('hex');
+}
+
+function validConsent(c: ConsentRecord, purpose?: ConsentPurpose): boolean {
+  if (c.status !== 'granted') return false;
+  if (purpose && c.purpose !== purpose) return false;
+  if (c.expiresAt && new Date(c.expiresAt).getTime() <= Date.now()) return false;
+  return true;
+}
+
+export function createConsent(input: {
+  teamId: string;
+  purpose?: ConsentPurpose;
+  status?: 'granted' | 'revoked';
+  subjectEmail?: string;
+  subjectName?: string;
+  subjectCompany?: string;
+  sessionId?: string;
+  demoId?: string;
+  statement?: string;
+  version?: string;
+  method?: ConsentRecord['method'];
+  expiresAt?: string;
+  ip?: string;
+  userAgent?: string;
+  note?: string;
+}): ConsentRecord {
+  const d = load();
+  const privacy = effectiveTeamPrivacy(input.teamId);
+  const purpose: ConsentPurpose = input.purpose || 'recording';
+  const grantedAt = now();
+  const statement = String(input.statement || privacy.consentText || DEFAULT_RECORDING_CONSENT_TEXT).slice(0, 2000);
+  const version = String(input.version || privacy.consentVersion || DEFAULT_RECORDING_CONSENT_VERSION).slice(0, 40);
+  const email = input.subjectEmail ? String(input.subjectEmail).trim().toLowerCase().slice(0, 240) : undefined;
+  const record: ConsentRecord = {
+    id: randomUUID(),
+    teamId: input.teamId,
+    token: randomBytes(24).toString('hex'),
+    purpose,
+    status: input.status === 'revoked' ? 'revoked' : 'granted',
+    ...(email ? { subjectEmail: email } : {}),
+    ...(input.subjectName ? { subjectName: String(input.subjectName).trim().slice(0, 160) } : {}),
+    ...(input.subjectCompany ? { subjectCompany: String(input.subjectCompany).trim().slice(0, 160) } : {}),
+    ...(input.sessionId ? { sessionId: String(input.sessionId) } : {}),
+    ...(input.demoId ? { demoId: String(input.demoId) } : {}),
+    statement,
+    version,
+    method: input.method || 'api',
+    grantedAt,
+    ...(input.expiresAt ? { expiresAt: String(input.expiresAt) } : {}),
+    ...(input.ip ? { ip: String(input.ip).slice(0, 80) } : {}),
+    ...(input.userAgent ? { userAgent: String(input.userAgent).slice(0, 300) } : {}),
+    proofHash: consentProofHash({
+      teamId: input.teamId,
+      purpose,
+      subjectEmail: email,
+      subjectName: input.subjectName,
+      statement,
+      version,
+      grantedAt,
+      ip: input.ip,
+      userAgent: input.userAgent,
+    }),
+    ...(input.note ? { note: String(input.note).slice(0, 1000) } : {}),
+  };
+  d.consents.push(record);
+  if (d.consents.length > 20_000) d.consents = d.consents.slice(-20_000);
+  save();
+  return record;
+}
+
+export function listConsents(
+  teamId: string,
+  opts: { email?: string; purpose?: string; status?: string; q?: string; limit?: number } = {}
+): ConsentRecord[] {
+  const email = String(opts.email || '').trim().toLowerCase();
+  const purpose = String(opts.purpose || '').trim();
+  const status = String(opts.status || '').trim();
+  const q = String(opts.q || '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(Number(opts.limit) || 200, 2000));
+  return [...load().consents]
+    .filter((c) => c.teamId === teamId)
+    .filter((c) => !email || (c.subjectEmail || '').includes(email))
+    .filter((c) => !purpose || c.purpose === purpose)
+    .filter((c) => !status || c.status === status)
+    .filter((c) => {
+      if (!q) return true;
+      return [c.subjectEmail, c.subjectName, c.subjectCompany, c.statement, c.version, c.note, c.token]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => b.grantedAt.localeCompare(a.grantedAt))
+    .slice(0, limit);
+}
+
+export function getConsent(teamId: string, id: string): ConsentRecord | undefined {
+  return load().consents.find((c) => c.teamId === teamId && c.id === id);
+}
+
+export function findConsentByToken(token: string): ConsentRecord | undefined {
+  if (!token) return undefined;
+  return load().consents.find((c) => c.token === token);
+}
+
+export function revokeConsent(teamId: string, id: string, revokedBy?: string): ConsentRecord | undefined {
+  const d = load();
+  const record = d.consents.find((c) => c.teamId === teamId && c.id === id);
+  if (!record) return undefined;
+  if (record.status !== 'revoked') {
+    record.status = 'revoked';
+    record.revokedAt = now();
+    if (revokedBy) record.revokedBy = String(revokedBy).slice(0, 160);
+  }
+  save();
+  return record;
+}
+
+export function consentsForEmail(email: string, teamId?: string): ConsentRecord[] {
+  const key = String(email || '').trim().toLowerCase();
+  if (!key) return [];
+  return load().consents.filter((c) => (!teamId || c.teamId === teamId) && c.subjectEmail === key);
+}
+
+export function deleteConsentsByEmail(email: string, teamId?: string): number {
+  const key = String(email || '').trim().toLowerCase();
+  if (!key) return 0;
+  const d = load();
+  const before = d.consents.length;
+  d.consents = d.consents.filter((c) => !((!teamId || c.teamId === teamId) && c.subjectEmail === key));
+  const removed = before - d.consents.length;
+  if (removed) save();
+  return removed;
+}
+
+export function pruneConsentsBefore(cutoffIso: string, teamId?: string): number {
+  const cut = new Date(cutoffIso).getTime();
+  if (!Number.isFinite(cut)) return 0;
+  const d = load();
+  const before = d.consents.length;
+  d.consents = d.consents.filter((c) => {
+    if (teamId && c.teamId !== teamId) return true;
+    return new Date(c.grantedAt).getTime() >= cut;
+  });
+  const removed = before - d.consents.length;
+  if (removed) save();
+  return removed;
+}
+
+/** Whether a session has valid granted consent for a purpose (by session, email, or team-wide link). */
+export function sessionHasConsent(sessionId: string, purpose: ConsentPurpose = 'recording'): boolean {
+  const session = getSession(sessionId);
+  if (!session) return false;
+  const email = String(session.visitor?.email || session.lead?.email || '').trim().toLowerCase();
+  return load().consents.some(
+    (c) =>
+      c.teamId === session.teamId &&
+      validConsent(c, purpose) &&
+      (c.sessionId === sessionId || (email && c.subjectEmail === email))
+  );
+}
+
+/** Recording is allowed unless the workspace requires explicit visitor consent. */
+export function recordingAllowed(sessionId: string, teamId: string): boolean {
+  const privacy = effectiveTeamPrivacy(teamId);
+  if (!privacy.requireConsentForRecording) return true;
+  return sessionHasConsent(sessionId, 'recording');
+}
+
+export function consentStats(teamId: string): { total: number; granted: number; revoked: number; recording: number; byPurpose: Record<string, number> } {
+  const records = load().consents.filter((c) => c.teamId === teamId);
+  const byPurpose: Record<string, number> = {};
+  for (const c of records) byPurpose[c.purpose] = (byPurpose[c.purpose] || 0) + 1;
+  return {
+    total: records.length,
+    granted: records.filter((c) => c.status === 'granted').length,
+    revoked: records.filter((c) => c.status === 'revoked').length,
+    recording: records.filter((c) => c.purpose === 'recording').length,
+    byPurpose,
+  };
+}
+
+/** Apply transcript redaction to an already-ended (or active) session. */
+export function redactSessionTranscript(sessionId: string, teamId?: string): { session: Session; total: number; counts: Record<string, number> } | undefined {
+  const s = getSession(sessionId, teamId);
+  if (!s) return undefined;
+  const privacy = effectiveTeamPrivacy(s.teamId);
+  const entities = privacy.redactionEntities;
+  const counts: Record<string, number> = {};
+  let total = 0;
+  const run = (value: string): string => {
+    const result = redactText(value, entities);
+    for (const [key, count] of Object.entries(result.counts)) counts[key] = (counts[key] || 0) + count;
+    total += result.total;
+    return result.text;
+  };
+  for (const entry of s.transcript) entry.text = run(entry.text);
+  if (s.answers) s.answers = s.answers.map((a) => ({ question: run(a.question), answer: run(a.answer) }));
+  if (s.summary) s.summary = run(s.summary);
+  if (s.recap) s.recap = { ...s.recap, subject: run(s.recap.subject), body: run(s.recap.body) };
+  if (s.followUp) s.followUp = { ...s.followUp, subject: run(s.followUp.subject), body: run(s.followUp.body) };
+  s.redaction = {
+    at: now(),
+    transcripts: true,
+    recording: privacy.redactRecordings,
+    entities,
+    counts,
+    total,
+    recordingMode: privacy.redactRecordings ? 'capture' : 'none',
+  };
+  save();
+  return { session: s, total, counts };
+}
+
+export function redactionStats(teamId: string): { redactedSessions: number; entities: Record<string, number>; lastRedactedAt?: string } {
+  const sessions = load().sessions.filter((s) => s.teamId === teamId && s.redaction);
+  const entities: Record<string, number> = {};
+  let lastRedactedAt: string | undefined;
+  for (const s of sessions) {
+    for (const [key, count] of Object.entries(s.redaction?.counts || {})) {
+      entities[key] = (entities[key] || 0) + count;
+    }
+    if (s.redaction?.at && (!lastRedactedAt || s.redaction.at > lastRedactedAt)) lastRedactedAt = s.redaction.at;
+  }
+  return { redactedSessions: sessions.length, entities, ...(lastRedactedAt ? { lastRedactedAt } : {}) };
 }
 
 export function pruneSessionsBefore(cutoffIso: string, teamId?: string): { sessions: number; sessionIds: string[] } {
