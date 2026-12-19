@@ -403,7 +403,12 @@ app.addHook('onRequest', async (req, reply) => {
 
 app.addHook('onError', async (req, reply, err) => {
   try {
-    const status = Number((err as any)?.statusCode) || Number(reply.statusCode) || 500;
+    // Fastify invokes onError before the default error handler sets reply.statusCode,
+    // so reply.statusCode can still be 200 for an uncaught TypeError. Treat errors
+    // without an explicit status as 500 instead of silently skipping monitoring.
+    const errStatus = Number((err as any)?.statusCode || (err as any)?.status);
+    const replyStatus = Number(reply.statusCode);
+    const status = errStatus || (replyStatus >= 400 ? replyStatus : 500);
     if (status < 500) return;
     const errorInput = {
       method: String(req.method || ''),
@@ -834,6 +839,11 @@ function publicPortalPayload(team: Team) {
   };
 }
 
+function flowBookingUrl(flow: Flow): string {
+  const team = store.getTeam(flow.teamId);
+  return String(team?.handoff?.bookingUrl || flow.ctaUrl || config.bookingUrl || '').trim();
+}
+
 function publicFlow(flow: Flow, variant?: 'A' | 'B', personalization?: DemoPersonalization) {
   if (variant === 'B' && flow.ab?.enabled) flow = variantFlow(flow, variant);
   flow = personalizeFlow(flow, personalization);
@@ -856,6 +866,7 @@ function publicFlow(flow: Flow, variant?: 'A' | 'B', personalization?: DemoPerso
     theme: flow.theme,
     ctaLabel: flow.ctaLabel,
     ctaUrl: flow.ctaUrl,
+    bookingUrl: flowBookingUrl(flow),
     agentMode: flow.agentMode || 'auto',
     maxMinutes: flow.maxMinutes,
     maxSessionsPerDay: flow.maxSessionsPerDay,
@@ -2102,6 +2113,13 @@ app.get('/api/health', async (req) => ({
     monday: mondayConfigured(),
     email: Boolean(config.resendApiKey && config.emailFrom),
     slack: slackConfigured(),
+  },
+  outreach: {
+    email: Boolean(config.resendApiKey && config.emailFrom),
+    autoRecap: config.autoRecap,
+    bookingUrl: config.bookingUrl || null,
+    followupDelayDays: config.followupDelayDays,
+    followupIntervalMs: config.followupIntervalMs,
   },
   auth: { required: store.authRequired(), users: store.listUsers().length },
   scim: { configured: Boolean(config.scimToken), teamId: scimTeam()?.id || null },
@@ -6800,6 +6818,7 @@ app.post('/api/sessions/:id/lead', async (req, reply) => {
   });
   if (!session) return reply.code(404).send({ error: 'session not found' });
   const updated = store.generateSessionOutreach(session.id) || session;
+  const autoRecap = await maybeSendAutoRecap(session.id, baseFor(req));
   const flow = store.getFlow(updated.flowId);
   let crm = updated.crm || [];
   let routing: Session['routing'];
@@ -6817,6 +6836,7 @@ app.post('/api/sessions/:id/lead', async (req, reply) => {
     lead: latest.lead,
     recap: latest.recap,
     followUp: latest.followUp,
+    autoRecap,
     crm,
     routing: routing || null,
     alerts,
@@ -6891,6 +6911,52 @@ async function sendSessionDraft(req: any, reply: any, kind: 'recap' | 'followUp'
 
 app.post('/api/sessions/:id/recap/send', async (req, reply) => sendSessionDraft(req, reply, 'recap'));
 app.post('/api/sessions/:id/follow-up/send', async (req, reply) => sendSessionDraft(req, reply, 'followUp'));
+
+const autoRecapInFlight = new Set<string>();
+
+/** Send the recap once for a finished session when REMONA_AUTO_RECAP is enabled and email is configured. */
+async function maybeSendAutoRecap(
+  sessionId: string,
+  baseUrl?: string
+): Promise<{ sent: boolean; skipped?: string; error?: string }> {
+  if (!config.autoRecap || !emailConfigured()) return { sent: false, skipped: 'disabled' };
+  if (autoRecapInFlight.has(sessionId)) return { sent: false, skipped: 'busy' };
+  const session = store.getSession(sessionId);
+  if (!session || session.status !== 'ended') return { sent: false, skipped: 'not_ended' };
+  if (store.isEmailUnsubscribed(session)) return { sent: false, skipped: 'unsubscribed' };
+  autoRecapInFlight.add(sessionId);
+  try {
+    const refreshed = store.generateSessionOutreach(sessionId) || session;
+    const draft = refreshed.recap;
+    if (!draft?.to) return { sent: false, skipped: 'no_email' };
+    if (draft.sentAt) return { sent: false, skipped: 'already_sent' };
+    const result = await sendEmailDraft(draft, baseUrl || store.baseUrl());
+    const nextDraft = {
+      ...draft,
+      ...(result.ok
+        ? { sentAt: new Date().toISOString(), provider: result.provider || 'email', error: undefined }
+        : { error: result.detail || 'send failed' }),
+    };
+    store.setSessionRecap(sessionId, nextDraft);
+    store.addCrmDelivery(sessionId, {
+      provider: 'email',
+      ok: result.ok,
+      at: new Date().toISOString(),
+      detail: result.ok ? 'auto recap sent' : result.detail || 'auto recap failed',
+    });
+    return result.ok ? { sent: true } : { sent: false, error: result.detail || 'send failed' };
+  } catch (err) {
+    return { sent: false, error: (err as Error).message };
+  } finally {
+    autoRecapInFlight.delete(sessionId);
+  }
+}
+
+function scheduleAutoRecap(sessionId: string, baseUrl?: string) {
+  void maybeSendAutoRecap(sessionId, baseUrl).catch((err) => {
+    app.log.error({ err, sessionId }, 'auto recap failed');
+  });
+}
 
 let followupRunning = false;
 
@@ -9957,15 +10023,17 @@ async function mcpCallTool(name: string, args: any, teamId?: string): Promise<an
         ...(args.rating !== undefined ? { rating: Number(args.rating) } : {}),
         ...(args.completed !== undefined ? { completed: Boolean(args.completed) } : {}),
       });
+      await maybeSendAutoRecap(out.session.id, store.baseUrl());
+      const finalSession = store.getSession(out.session.id) || out.session;
       maybeEvaluateAbWinner(out.flow.id, out.flow.teamId);
       const demoUrl = linkFor(originReq, out.flow);
-      const view = conversationView(out.session.id, teamId, { demoUrl });
+      const view = conversationView(finalSession.id, teamId, { demoUrl });
       return {
         ...view,
-        summary: out.session.summary || null,
-        recap: out.session.recap || null,
-        followUp: out.session.followUp || null,
-        recording: out.session.recording || null,
+        summary: finalSession.summary || null,
+        recap: finalSession.recap || null,
+        followUp: finalSession.followUp || null,
+        recording: finalSession.recording || null,
       };
     }
     case 'embed_demo': {
@@ -10427,6 +10495,7 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
       const agent = await agentPromise;
       await agent?.close();
       await releaseLease();
+      scheduleAutoRecap(session.id, baseFor(req));
       maybeEvaluateAbWinner(flow.id, flow.teamId);
     }
   });
@@ -10440,6 +10509,7 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
       agents.delete(session.id);
     }
     await releaseLease();
+    scheduleAutoRecap(session.id, baseFor(req));
     maybeEvaluateAbWinner(flow.id, flow.teamId);
   });
 });
