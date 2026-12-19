@@ -3,6 +3,7 @@ import { Admin } from './Admin';
 import { Host } from './Host';
 import { Widget } from './Widget';
 import { Site } from './site/Site';
+import { SiteHelp } from './site/SiteHelp';
 
 function parseRoute(
   pathname: string
@@ -10,7 +11,8 @@ function parseRoute(
   | { name: 'site'; path: string }
   | { name: 'admin' }
   | { name: 'demo'; flowKey: string }
-  | { name: 'host'; flowKey: string } {
+  | { name: 'host'; flowKey: string }
+  | { name: 'help'; slug: string; embed: boolean } {
   const clean = pathname.replace(/\/+$/, '') || '/';
   const sitePaths = new Set([
     '/',
@@ -31,6 +33,11 @@ function parseRoute(
   if (d) return { name: 'demo', flowKey: decodeURIComponent(d[1]) };
   const m = pathname.match(/^\/demo\/([^/]+)\/?$/);
   if (m) return { name: 'demo', flowKey: decodeURIComponent(m[1]) };
+  const help = pathname.match(/^\/help\/([^/]+)(?:\/embed)?\/?$/);
+  if (help) {
+    const embed = Boolean(pathname.match(/\/embed\/?$/)) || new URLSearchParams(window.location.search).get('embed') === '1';
+    return { name: 'help', slug: decodeURIComponent(help[1]), embed };
+  }
   if (clean === '/admin' || clean === '/dashboard' || clean.startsWith('/admin/') || clean.startsWith('/dashboard/')) {
     return { name: 'admin' };
   }
@@ -50,5 +57,6 @@ export function App() {
   if (route.name === 'site') return <Site path={route.path} />;
   if (route.name === 'demo') return <Widget flowKey={route.flowKey} />;
   if (route.name === 'host') return <Host flowKey={route.flowKey} />;
+  if (route.name === 'help') return <SiteHelp slug={route.slug} embed={route.embed} />;
   return <Admin />;
 }
