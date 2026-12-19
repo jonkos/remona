@@ -24,7 +24,7 @@ Each attempted action is recorded as `{ attempted, ok, error?, file? }` under `b
 When the meeting is scheduled with `transcribe: true` **and** `consent: true`, the bot also listens to the meeting:
 
 - Chromium injects a small WebRTC audio hook into every frame. Remote `RTCPeerConnection` audio tracks (Google Meet, Zoom web, Microsoft Teams web, and other WebRTC meeting apps) are mixed into one `MediaRecorder` stream (`audio/webm;codecs=opus`); captured chunks are streamed from the page to the Node process over a Playwright binding. Raw audio is kept in memory for the meeting duration and is not written to disk.
-- On leave/stop, the audio is sent to the configured Whisper STT (`WHISPER_URL`, default `http://127.0.0.1:8087`) with the demo language and STT hotwords. The transcript is stored on the meeting as `transcript: { status, text, language, updatedAt, redaction? }` (`status`: `capturing`, `transcribing`, `ready`, `unavailable`, `error`).
+- On leave/stop, the audio is sent to the configured Whisper STT (`WHISPER_URL`, default `http://127.0.0.1:8087`) with the demo language and STT hotwords (or an OpenAI-compatible `/audio/transcriptions` endpoint when `STT_CLOUD_PROVIDER=openai`/auto cloud key is configured). The transcript is stored on the meeting as `transcript: { status, text, language, updatedAt, redaction? }` (`status`: `capturing`, `transcribing`, `ready`, `unavailable`, `error`).
 - Workspace privacy settings apply: when `redactionEnabled` and `redactTranscripts` are on, the transcript is redacted with the workspace entity list before it is stored, and the redaction counts are saved under `transcript.redaction`. The bot records `consent: { confirmed, confirmedAt, confirmedBy, statement, version }` on the meeting; requesting `transcribe` without `consent: true` returns HTTP 400.
 - After a ready transcript, Remona generates a meeting `summary` and a handoff brief (`handoff`: summary, next step, key questions, suggested replies, slots and links; LLM-enhanced when configured, rules fallback otherwise). If the workspace has handoff destinations configured (Slack, Teams or generic webhook), the same brief is delivered there and delivery results are stored in `handoffDeliveries`. The meeting transcript is also shown in the Meetings dashboard with a collapsible transcript, summary and next step.
 - Platform-specific selectors for join/name/chat/screen-share are layered in `MEETING_PLATFORM_ADAPTERS` (Meet, Zoom, Teams, custom). All selectors remain best-effort and can change when the meeting provider updates its UI.
@@ -89,6 +89,7 @@ Schedule body:
 | `REMONA_MEETING_SCHEDULER_INTERVAL_MS` | `15000` | How often due meetings are checked |
 | `REMONA_MEETING_JOIN_TIMEOUT_MS` | `20000` | How long to wait for the page to confirm the bot joined |
 | `CHROMIUM_PATH` | `/usr/bin/chromium` | Browser executable used for the bot |
+| `STT_CLOUD_PROVIDER` | `auto` | `openai` uses an OpenAI-compatible `/audio/transcriptions` endpoint (`OPENAI_STT_API_KEY`, or `OPENAI_API_KEY` when provider is explicitly `openai`), with local Whisper as fallback; `local`/`off` stay on `WHISPER_URL` |
 
 The bot is a separate Chromium instance from demo call agents; every active meeting uses one browser. Plan host memory accordingly and avoid scheduling overlapping long meetings on small hosts.
 
