@@ -629,7 +629,12 @@ export function Widget({ flowKey }: { flowKey: string }) {
 
     (async () => {
       try {
-        const infoRes = await fetch(`/api/d/${encodeURIComponent(flowKey)}`);
+        const infoParams = new URLSearchParams();
+        if (urlCtx.linkCode) infoParams.set('remona_link', urlCtx.linkCode);
+        if (urlCtx.source.exp) infoParams.set('exp', urlCtx.source.exp);
+        if (urlCtx.source.sig) infoParams.set('sig', urlCtx.source.sig);
+        const infoQuery = infoParams.toString();
+        const infoRes = await fetch(`/api/d/${encodeURIComponent(flowKey)}${infoQuery ? `?${infoQuery}` : ''}`);
         const info = await infoRes.json();
         if (!infoRes.ok) throw new Error(info.error || `HTTP ${infoRes.status}`);
         if (cancelled) return;

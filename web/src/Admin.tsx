@@ -6,6 +6,9 @@ import { Toaster, toast } from 'sonner';
 import {
   Activity,
   AudioLines,
+  Check,
+  ChevronDown,
+  Sparkles,
   ChartNoAxesColumn,
   Code2,
   CreditCard,
@@ -67,6 +70,7 @@ type Flow = {
   sandbox: Sandbox;
   screens: any[];
   screenDrift?: { at: string; results: Array<{ screenId: string; title: string; url: string; status: string; missingHotspots: string[]; hotspotCount: number; titleNow?: string; detail?: string }> };
+  selfHeal?: { enabled?: boolean; autoRepair?: boolean; autoRollback?: boolean; webhookUrl?: string; slack?: boolean; lastRunAt?: string; lastStatus?: string; lastMessage?: string; lastAction?: string; lastHealAt?: string; lastRollbackAt?: string; lastAlertAt?: string; lastAlertOk?: boolean; lastAlertDetail?: string; consecutiveFailures?: number };
   language: string;
   voiceProfileId?: string | null;
   pronunciations?: Array<{ from: string; to: string }>;
@@ -230,6 +234,35 @@ type ShareLink = {
   expiresAt?: string;
   signed?: boolean;
   expired?: boolean;
+  revoked?: boolean;
+  revokedAt?: string;
+  crm?: {
+    provider?: string;
+    event?: string;
+    externalId?: string;
+    contactId?: string;
+    leadId?: string;
+    dealId?: string;
+    stage?: string;
+    owner?: string;
+    amount?: number;
+    currency?: string;
+  };
+  personalization?: { uid?: string; name?: string; email?: string; company?: string; plan?: string; goal?: string };
+  videoJobId?: string;
+  video?: any;
+};
+
+type CrmWebhookInfo = {
+  endpoint: string;
+  configured: boolean;
+  enabled: boolean;
+  prefix?: string | null;
+  defaultFlowId?: string | null;
+  autoVideo: boolean;
+  defaultTtlHours: number;
+  lastReceivedAt?: string | null;
+  updatedAt?: string | null;
 };
 type OAuthTokenInfo = { client_id: string; client_name: string; user_id?: string | null; scope: string; created_at: string; expires_at: string };
 
@@ -478,6 +511,23 @@ function fmtDuration(s?: number) {
   return m ? `${m}m ${sec}s` : `${sec}s`;
 }
 
+function buyerInitials(name?: string) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return parts.slice(0, 2).map((part) => part[0]?.toUpperCase() || '').join('');
+}
+
+function buyerStageLabel(stage: string) {
+  if (stage === 'next_step') return 'Next step';
+  return stage ? stage[0].toUpperCase() + stage.slice(1) : 'Question';
+}
+
+function buyerScoreLabel(score: number) {
+  if (score >= 75) return 'Strong buyer confidence';
+  if (score >= 50) return 'Mixed signals';
+  return 'Needs work before launch';
+}
+
 function download(filename: string, content: string, type: string) {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -564,6 +614,12 @@ export function Admin() {
   const [handoffMessage, setHandoffMessage] = React.useState('');
   const [handoffBusy, setHandoffBusy] = React.useState(false);
   const [handoffActionBusy, setHandoffActionBusy] = React.useState('');
+  const [crmWebhook, setCrmWebhook] = React.useState<CrmWebhookInfo | null>(null);
+  const [crmLinks, setCrmLinks] = React.useState<Array<ShareLink & { demoName?: string }>>([]);
+  const [crmSecret, setCrmSecret] = React.useState('');
+  const [crmForm, setCrmForm] = React.useState({ defaultFlowId: '', autoVideo: false, defaultTtlHours: '168', enabled: true });
+  const [crmMessage, setCrmMessage] = React.useState('');
+  const [crmBusy, setCrmBusy] = React.useState(false);
   const [health, setHealth] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -746,9 +802,25 @@ export function Admin() {
   const [driftBusy, setDriftBusy] = React.useState(false);
   const [driftMessage, setDriftMessage] = React.useState('');
   const [driftResults, setDriftResults] = React.useState<any[]>([]);
+  const [selfHealData, setSelfHealData] = React.useState<any>(null);
+  const [selfHealForm, setSelfHealForm] = React.useState({ enabled: false, autoRepair: true, autoRollback: true, webhookUrl: '', slack: false });
+  const [selfHealBusy, setSelfHealBusy] = React.useState('');
+  const [selfHealMessage, setSelfHealMessage] = React.useState('');
+  const [selfHealReport, setSelfHealReport] = React.useState<any>(null);
   const [evalBusy, setEvalBusy] = React.useState(false);
   const [evalResult, setEvalResult] = React.useState<any>(null);
   const [evalError, setEvalError] = React.useState('');
+  const [helpDocs, setHelpDocs] = React.useState<any[]>([]);
+  const [helpDocKind, setHelpDocKind] = React.useState('article');
+  const [helpDocTitle, setHelpDocTitle] = React.useState('');
+  const [helpDocBusy, setHelpDocBusy] = React.useState('');
+  const [helpDocMessage, setHelpDocMessage] = React.useState('');
+  const [buyerPanelData, setBuyerPanelData] = React.useState<any>(null);
+  const [buyerPanelSelected, setBuyerPanelSelected] = React.useState<string[]>([]);
+  const [buyerPanelOpenPersona, setBuyerPanelOpenPersona] = React.useState<string | null>(null);
+  const [buyerPanelIncludeGaps, setBuyerPanelIncludeGaps] = React.useState(false);
+  const [buyerPanelBusy, setBuyerPanelBusy] = React.useState('');
+  const [buyerPanelMessage, setBuyerPanelMessage] = React.useState('');
   const [bookmarkletKey, setBookmarkletKey] = React.useState('');
   const [videoWide, setVideoWide] = React.useState(true);
   const [videoTall, setVideoTall] = React.useState(true);
@@ -904,6 +976,27 @@ export function Admin() {
     }
   }, []);
 
+  const reloadCrmWebhook = React.useCallback(async () => {
+    try {
+      const res = await fetch('/api/crm/webhook');
+      if (!res.ok) return;
+      const data = await res.json();
+      const webhook = data.webhook || null;
+      setCrmWebhook(webhook);
+      setCrmLinks(Array.isArray(data.links) ? data.links : []);
+      if (webhook) {
+        setCrmForm({
+          defaultFlowId: webhook.defaultFlowId || '',
+          autoVideo: Boolean(webhook.autoVideo),
+          defaultTtlHours: String(webhook.defaultTtlHours ?? 168),
+          enabled: webhook.enabled !== false,
+        });
+      }
+    } catch {
+      /* CRM webhook config is optional until the Developers view is used */
+    }
+  }, []);
+
   const reloadOAuthTokens = React.useCallback(async () => {
     try {
       const res = await fetch('/api/oauth/tokens');
@@ -1042,13 +1135,13 @@ export function Admin() {
     try {
       const h = await fetch('/api/health').then((r) => r.json());
       setHealth(h);
-      await Promise.all([reloadFlows(), reloadDemoHealth(), reloadSessions(), reloadMeetings(), reloadKeys(), reloadHandoffSettings(), reloadOAuthTokens(), reloadRequests(), reloadTeam(), reloadInvites(), reloadAudit(), reloadBilling(), reloadVoices(), reloadTemplates(), reloadDomains(), reloadMarketplaceExtras()]);
+      await Promise.all([reloadFlows(), reloadDemoHealth(), reloadSessions(), reloadMeetings(), reloadKeys(), reloadHandoffSettings(), reloadCrmWebhook(), reloadOAuthTokens(), reloadRequests(), reloadTeam(), reloadInvites(), reloadAudit(), reloadBilling(), reloadVoices(), reloadTemplates(), reloadDomains(), reloadMarketplaceExtras()]);
     } catch (e) {
       setError(String((e as Error)?.message || e));
     } finally {
       setLoading(false);
     }
-  }, [reloadFlows, reloadDemoHealth, reloadSessions, reloadMeetings, reloadKeys, reloadHandoffSettings, reloadOAuthTokens, reloadRequests, reloadTeam, reloadInvites, reloadAudit, reloadBilling, reloadVoices, reloadTemplates, reloadDomains, reloadMarketplaceExtras]);
+  }, [reloadFlows, reloadDemoHealth, reloadSessions, reloadMeetings, reloadKeys, reloadHandoffSettings, reloadCrmWebhook, reloadOAuthTokens, reloadRequests, reloadTeam, reloadInvites, reloadAudit, reloadBilling, reloadVoices, reloadTemplates, reloadDomains, reloadMarketplaceExtras]);
 
   React.useEffect(() => {
     if (view !== 'ops') return;
@@ -1296,6 +1389,157 @@ export function Admin() {
       setEvalError(String((err as Error)?.message || err));
     } finally {
       setEvalBusy(false);
+    }
+  };
+
+  const loadHelpDocs = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/help-docs`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setHelpDocs(Array.isArray(data.docs) ? data.docs : []);
+    } catch {
+      /* help docs are optional */
+    }
+  };
+
+  const generateHelpDoc = async () => {
+    if (!editingFlow) return;
+    setHelpDocBusy('generate');
+    setHelpDocMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/help-docs/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: helpDocKind,
+          ...(helpDocTitle.trim() ? { title: helpDocTitle.trim() } : {}),
+          useTranscripts: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (Array.isArray(data.docs)) setHelpDocs(data.docs);
+      else await loadHelpDocs(editingFlow.id);
+      setHelpDocTitle('');
+      setHelpDocMessage(`Generated “${data.doc?.title || 'help doc'}” (${data.doc?.faq?.length || 0} FAQ answers). Publish it to share or embed.`);
+      flash('Help doc generated');
+      await reloadFlows();
+    } catch (err) {
+      setHelpDocMessage(String((err as Error)?.message || err));
+    } finally {
+      setHelpDocBusy('');
+    }
+  };
+
+  const setHelpDocPublished = async (doc: any, publish: boolean) => {
+    if (!editingFlow) return;
+    setHelpDocBusy(`${publish ? 'publish' : 'unpublish'}:${doc.id}`);
+    setHelpDocMessage('');
+    try {
+      const res = await fetch(`/api/help-docs/${encodeURIComponent(doc.id)}/${publish ? 'publish' : 'unpublish'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await loadHelpDocs(editingFlow.id);
+      setHelpDocMessage(publish ? `Published at /help/${doc.slug}.` : `Unpublished “${doc.title}”.`);
+      flash(publish ? 'Help doc published' : 'Help doc unpublished');
+    } catch (err) {
+      setHelpDocMessage(String((err as Error)?.message || err));
+    } finally {
+      setHelpDocBusy('');
+    }
+  };
+
+  const deleteHelpDoc = async (doc: any) => {
+    if (!editingFlow) return;
+    if (!window.confirm(`Delete help doc "${doc.title}"?`)) return;
+    setHelpDocBusy(`delete:${doc.id}`);
+    setHelpDocMessage('');
+    try {
+      const res = await fetch(`/api/help-docs/${encodeURIComponent(doc.id)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await loadHelpDocs(editingFlow.id);
+      setHelpDocMessage(`Deleted “${doc.title}”.`);
+    } catch (err) {
+      setHelpDocMessage(String((err as Error)?.message || err));
+    } finally {
+      setHelpDocBusy('');
+    }
+  };
+
+
+  const loadBuyerPanel = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/buyer-panel`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setBuyerPanelData(data);
+      setBuyerPanelOpenPersona((prev) => prev || data.latest?.personas?.[0]?.personaId || null);
+      setBuyerPanelSelected((prev) => {
+        const ids = (Array.isArray(data.personas) ? data.personas : []).map((persona: any) => persona.id);
+        const kept = prev.filter((id) => ids.includes(id));
+        return kept.length ? kept : ids;
+      });
+    } catch {
+      /* buyer panel is optional */
+    }
+  };
+
+  const startBuyerPanelRun = async () => {
+    if (!editingFlow) return;
+    setBuyerPanelBusy('run');
+    setBuyerPanelMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/buyer-panel/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(buyerPanelSelected.length ? { personaIds: buyerPanelSelected } : {}),
+          useLlm: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.panel) setBuyerPanelData(data.panel);
+      else await loadBuyerPanel(editingFlow.id);
+      const run = data.run;
+      setBuyerPanelOpenPersona(run.personas?.[0]?.personaId || null);
+      setBuyerPanelMessage(`Panel scored ${run.score}/100 with ${run.gaps.length} knowledge gap${run.gaps.length === 1 ? '' : 's'}.`);
+      flash(`Buyer panel scored ${run.score}/100`);
+    } catch (err) {
+      setBuyerPanelMessage(String((err as Error)?.message || err));
+    } finally {
+      setBuyerPanelBusy('');
+    }
+  };
+
+  const applyBuyerPanelQuestions = async () => {
+    const latest = buyerPanelData?.latest;
+    if (!editingFlow || !latest) return;
+    setBuyerPanelBusy('apply');
+    setBuyerPanelMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/buyer-panel/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: latest.id, includeGaps: buyerPanelIncludeGaps }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setForm((prev) => ({ ...prev, goldenQuestionsText: JSON.stringify(data.goldenQuestions || [], null, 2) }));
+      if (data.flow) setEditingFlow(data.flow);
+      setBuyerPanelMessage(`Added ${data.added} golden question${data.added === 1 ? '' : 's'}${data.skipped ? `, skipped ${data.skipped} duplicate${data.skipped === 1 ? '' : 's'}` : ''}. Save the demo to publish them.`);
+      flash(`Added ${data.added} golden question${data.added === 1 ? '' : 's'}`);
+      await reloadFlows();
+    } catch (err) {
+      setBuyerPanelMessage(String((err as Error)?.message || err));
+    } finally {
+      setBuyerPanelBusy('');
     }
   };
 
@@ -2241,13 +2485,26 @@ export function Admin() {
     resetEditorTracking(next);
     setDriftResults(flow.screenDrift?.results || []);
     setDriftMessage('');
+    setSelfHealData(null);
+    setSelfHealReport(null);
+    setSelfHealMessage('');
     setEvalResult(null);
     setEvalError('');
+    setHelpDocs([]);
+    setHelpDocMessage('');
+    setHelpDocTitle('');
+    setBuyerPanelData(null);
+    setBuyerPanelMessage('');
+    setBuyerPanelSelected([]);
+    setBuyerPanelOpenPersona(null);
     setShareLinks([]);
     setKnowledgeUrlsText('');
     setSaveError('');
     setEditorTab('basics');
     setView('editor');
+    void loadHelpDocs(flow.id);
+    void loadSelfHeal(flow.id);
+    void loadBuyerPanel(flow.id);
     try {
       const res = await fetch(`/api/flows/${encodeURIComponent(flow.id)}/links`);
       if (res.ok) {
@@ -2967,6 +3224,126 @@ export function Admin() {
     }
   };
 
+  const loadSelfHeal = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/self-heal`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setSelfHealData(data);
+      const settings = data.selfHeal || {};
+      setSelfHealForm({
+        enabled: Boolean(settings.enabled),
+        autoRepair: settings.autoRepair !== false,
+        autoRollback: settings.autoRollback !== false,
+        webhookUrl: settings.webhookUrl || '',
+        slack: Boolean(settings.slack),
+      });
+    } catch {
+      /* self-heal panel is optional */
+    }
+  };
+
+  const saveSelfHealSettings = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('save');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(selfHealForm),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) setEditingFlow(data.flow);
+      setSelfHealData(data);
+      setSelfHealMessage('Self-heal settings saved.');
+      flash('Self-heal settings saved');
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const runSelfHealNow = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('run');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deep: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) {
+        setEditingFlow(data.flow);
+        setForm(formFromFlow(data.flow));
+        resetEditorTracking(formFromFlow(data.flow));
+      }
+      setSelfHealReport(data);
+      setSelfHealMessage(data.message || `Self-heal finished: ${data.status}`);
+      flash(data.message || `Self-heal: ${data.status}`);
+      await reloadFlows();
+      await loadSelfHeal(editingFlow.id);
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const captureSelfHealSnapshot = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('snapshot');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/snapshot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'manual snapshot' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setSelfHealData(data);
+      setSelfHealMessage(data.created ? 'Healthy snapshot saved.' : 'Current state already matches the latest snapshot.');
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const rollbackSelfHeal = async (snapshotId?: string) => {
+    if (!editingFlow) return;
+    setSelfHealBusy(`rollback:${snapshotId || 'latest'}`);
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(snapshotId ? { snapshotId } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) {
+        setEditingFlow(data.flow);
+        setForm(formFromFlow(data.flow));
+        resetEditorTracking(formFromFlow(data.flow));
+      }
+      setSelfHealData(data);
+      setSelfHealMessage(data.rolledBackTo ? `Restored snapshot ${data.rolledBackTo}.` : 'Rollback complete.');
+      flash('Demo rolled back to a healthy snapshot');
+      await reloadFlows();
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
   const copyBookmarklet = async () => {
     if (!editingFlow) return;
     if (!bookmarkletKey.trim()) {
@@ -3109,6 +3486,76 @@ export function Admin() {
       flash('Link removed (the address still works)');
     } catch {
       /* ignore */
+    }
+  };
+
+  const revokeShareLink = async (link: ShareLink) => {
+    if (!window.confirm('Revoke this link? Anyone with the address will lose access immediately.')) return;
+    try {
+      const res = await fetch(`/api/links/${encodeURIComponent(link.id)}/revoke`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setShareLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, ...data.link } : l)));
+      setCrmLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, ...data.link } : l)));
+      flash('Link revoked — the address stops working now');
+    } catch (err) {
+      toast.error(String((err as Error)?.message || err));
+    }
+  };
+
+  const saveCrmWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCrmBusy(true);
+    setCrmMessage('');
+    try {
+      const res = await fetch('/api/crm/webhook', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          defaultFlowId: crmForm.defaultFlowId || null,
+          autoVideo: crmForm.autoVideo,
+          enabled: crmForm.enabled,
+          defaultTtlHours: crmForm.defaultTtlHours === '' ? null : Number(crmForm.defaultTtlHours),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCrmWebhook(data.webhook);
+      setCrmForm({
+        defaultFlowId: data.webhook?.defaultFlowId || '',
+        autoVideo: Boolean(data.webhook?.autoVideo),
+        defaultTtlHours: String(data.webhook?.defaultTtlHours ?? 168),
+        enabled: data.webhook?.enabled !== false,
+      });
+      setCrmMessage('CRM webhook settings saved.');
+    } catch (err) {
+      setCrmMessage(String((err as Error)?.message || err));
+    } finally {
+      setCrmBusy(false);
+    }
+  };
+
+  const rotateCrmWebhook = async () => {
+    if (!window.confirm('Rotate the CRM webhook secret? The previous secret stops working immediately.')) return;
+    setCrmBusy(true);
+    setCrmMessage('');
+    try {
+      const res = await fetch('/api/crm/webhook/rotate', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCrmSecret(data.secret || '');
+      setCrmWebhook(data.webhook);
+      setCrmForm({
+        defaultFlowId: data.webhook?.defaultFlowId || '',
+        autoVideo: Boolean(data.webhook?.autoVideo),
+        defaultTtlHours: String(data.webhook?.defaultTtlHours ?? 168),
+        enabled: data.webhook?.enabled !== false,
+      });
+      setCrmMessage('New CRM webhook secret issued. Copy it now — it will not be shown again.');
+    } catch (err) {
+      setCrmMessage(String((err as Error)?.message || err));
+    } finally {
+      setCrmBusy(false);
     }
   };
 
@@ -5214,6 +5661,258 @@ export function Admin() {
                     )}
                   </div>
 
+                  <section className="bp-shell" aria-labelledby="buyer-panel-title">
+                    <header className="bp-header">
+                      <div className="bp-title-row">
+                        <span className="bp-title-icon"><Sparkles size={16} /></span>
+                        <div>
+                          <div className="bp-eyebrow">AI quality lab</div>
+                          <h3 id="buyer-panel-title">AI Buyer Panel</h3>
+                        </div>
+                      </div>
+                      <p className="bp-subtitle">
+                        Let a panel of synthetic buyers interview this demo from approved knowledge. Score answer quality and persuasion, expose knowledge gaps, and turn findings into golden regression questions.
+                      </p>
+                    </header>
+
+                    <div className="bp-setup">
+                      <div className="bp-setup-head">
+                        <span className="bp-step-label">1</span>
+                        <div>
+                          <strong>Choose your buyers</strong>
+                          <small>{buyerPanelSelected.length} of {buyerPanelData?.personas?.length || 0} selected</small>
+                        </div>
+                      </div>
+                      {buyerPanelData?.personas?.length > 0 ? (
+                        <div className="bp-persona-grid" aria-label="Buyer personas">
+                          {buyerPanelData.personas.map((persona: any) => (
+                            <label
+                              key={persona.id}
+                              className={`bp-persona-card ${buyerPanelSelected.includes(persona.id) ? 'is-selected' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={buyerPanelSelected.includes(persona.id)}
+                                onChange={(e) =>
+                                  setBuyerPanelSelected((prev) =>
+                                    e.target.checked ? [...new Set([...prev, persona.id])] : prev.filter((id) => id !== persona.id)
+                                  )
+                                }
+                              />
+                              <span className="bp-avatar">{buyerInitials(persona.buyerName)}</span>
+                              <span className="bp-persona-copy">
+                                <strong>{persona.label}</strong>
+                                <small>{persona.buyerName} · {persona.role}</small>
+                              </span>
+                              <span className="bp-check-mark"><Check size={12} /></span>
+                            </label>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="bp-empty-small">Save and open a demo to load buyer personas.</div>
+                      )}
+                    </div>
+
+                    <div className="bp-action-row">
+                      <button
+                        type="button"
+                        className="dash-btn primary"
+                        onClick={() => void startBuyerPanelRun()}
+                        disabled={!editingFlow || buyerPanelBusy === 'run' || buyerPanelSelected.length === 0}
+                      >
+                        <Sparkles size={14} />
+                        {buyerPanelBusy === 'run' ? 'Interviewing buyers…' : 'Run buyer panel'}
+                      </button>
+                      {buyerPanelData?.latest && (
+                        <span className="bp-last-run">
+                          Last run {fmtDate(buyerPanelData.latest.createdAt)} · {buyerPanelData.latest.mode === 'llm' ? 'LLM personas' : 'Heuristic personas'}
+                        </span>
+                      )}
+                      {!editingFlow && <span className="bp-last-run">Save the demo first to run the panel.</span>}
+                    </div>
+                    {buyerPanelMessage && <div className="bp-notice">{buyerPanelMessage}</div>}
+
+                    {buyerPanelData?.latest && (
+                      <div className="bp-dashboard">
+                        <div className="bp-hero">
+                          <div
+                            className="bp-score-ring"
+                            style={{ '--bp-score': `${buyerPanelData.latest.score}%` } as React.CSSProperties}
+                            aria-label={`Panel score ${buyerPanelData.latest.score} out of 100`}
+                          >
+                            <div className="bp-score-inner">
+                              <strong>{buyerPanelData.latest.score}</strong>
+                              <span>/100</span>
+                            </div>
+                          </div>
+                          <div className="bp-hero-copy">
+                            <div className="bp-eyebrow">Panel verdict</div>
+                            <h4>{buyerScoreLabel(buyerPanelData.latest.score)}</h4>
+                            <p>{buyerPanelData.latest.summary}</p>
+                            <div className="bp-meta-row">
+                              <span>{buyerPanelData.latest.personas.length} buyer{buyerPanelData.latest.personas.length === 1 ? '' : 's'}</span>
+                              <span>{buyerPanelData.latest.gaps.length} gap{buyerPanelData.latest.gaps.length === 1 ? '' : 's'}</span>
+                              <span>{buyerPanelData.latest.suggestedQuestions.length} suggested question{buyerPanelData.latest.suggestedQuestions.length === 1 ? '' : 's'}</span>
+                            </div>
+                          </div>
+                          <div className="bp-metrics">
+                            <div className="bp-metric">
+                              <div className="bp-metric-head"><span>Persuasion</span><strong>{buyerPanelData.latest.persuasionScore}</strong></div>
+                              <div className="bp-meter"><span style={{ width: `${buyerPanelData.latest.persuasionScore}%` }} /></div>
+                            </div>
+                            <div className="bp-metric">
+                              <div className="bp-metric-head"><span>Answer quality</span><strong>{buyerPanelData.latest.answerScore}</strong></div>
+                              <div className="bp-meter"><span style={{ width: `${buyerPanelData.latest.answerScore}%` }} /></div>
+                            </div>
+                            <div className="bp-metric">
+                              <div className="bp-metric-head"><span>Knowledge gaps</span><strong>{buyerPanelData.latest.gaps.length}</strong></div>
+                              <div className="bp-metric-note">
+                                {buyerPanelData.latest.gaps.length === 0 ? 'Approved knowledge covers every buyer question.' : 'Add facts or assert missing topics in golden evals.'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="bp-workspace">
+                          <section className="bp-conversations">
+                            <div className="bp-section-head">
+                              <div>
+                                <div className="bp-eyebrow">Interview transcripts</div>
+                                <h4>Buyer conversations</h4>
+                              </div>
+                              <span className="bp-count">{buyerPanelData.latest.personas.length} buyers</span>
+                            </div>
+                            <div className="bp-persona-list">
+                              {(buyerPanelData.latest.personas || []).map((persona: any) => {
+                                const isOpen = buyerPanelOpenPersona === persona.personaId;
+                                return (
+                                  <article className={`bp-persona-result ${isOpen ? 'is-open' : ''}`} key={persona.personaId}>
+                                    <button
+                                      type="button"
+                                      className="bp-persona-toggle"
+                                      onClick={() => setBuyerPanelOpenPersona(isOpen ? null : persona.personaId)}
+                                      aria-expanded={isOpen}
+                                    >
+                                      <span className="bp-avatar">{buyerInitials(persona.buyerName)}</span>
+                                      <span className="bp-persona-heading">
+                                        <strong>{persona.label}</strong>
+                                        <small>{persona.buyerName} · {persona.role}</small>
+                                      </span>
+                                      <span className="bp-persona-score">
+                                        <span className="bp-meter"><span style={{ width: `${persona.persuasionScore}%` }} /></span>
+                                        <strong>{persona.persuasionScore}</strong>
+                                      </span>
+                                      <span className={`bp-verdict is-${persona.verdict}`}>{persona.verdict}</span>
+                                      <ChevronDown size={16} className="bp-chevron" />
+                                    </button>
+                                    {isOpen && (
+                                      <div className="bp-conversation">
+                                        {(persona.turns || []).map((turn: any, index: number) => (
+                                          <div className={`bp-exchange ${turn.answered ? '' : 'is-gap'}`} key={index}>
+                                            <div className="bp-bubble bp-bubble-buyer">
+                                              <span className="bp-bubble-meta">{persona.buyerName} · {buyerStageLabel(turn.stage)}</span>
+                                              <p>{turn.question}</p>
+                                            </div>
+                                            <div className={`bp-bubble bp-bubble-demo ${turn.answered ? '' : 'is-gap'}`}>
+                                              <span className="bp-bubble-meta">
+                                                {turn.answered ? 'Remona' : 'Missing from approved knowledge'}
+                                                {turn.score ? ` · ${turn.score}%` : ''}
+                                              </span>
+                                              <p>{turn.answered ? turn.answer : "I couldn't find this in the approved documentation yet."}</p>
+                                              {!turn.answered && (turn.missingKeywords || []).length > 0 && (
+                                                <div className="bp-missing">
+                                                  Missing topics: {(turn.missingKeywords || []).slice(0, 5).join(', ')}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          </section>
+
+                          <aside className="bp-side">
+                            <section className="bp-side-card">
+                              <div className="bp-section-head">
+                                <div>
+                                  <div className="bp-eyebrow">Priority</div>
+                                  <h4>Knowledge gaps</h4>
+                                </div>
+                                <span className={`bp-count ${buyerPanelData.latest.gaps.length ? 'is-warn' : 'is-ok'}`}>{buyerPanelData.latest.gaps.length}</span>
+                              </div>
+                              {buyerPanelData.latest.gaps.length === 0 ? (
+                                <div className="bp-success">
+                                  <span className="bp-success-icon"><Check size={14} /></span>
+                                  <div>
+                                    <strong>Knowledge looks complete</strong>
+                                    <small>Every buyer question matched approved knowledge.</small>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="bp-gap-list">
+                                  {buyerPanelData.latest.gaps.map((gap: any, index: number) => (
+                                    <article className="bp-gap-item" key={index}>
+                                      <div className="bp-gap-head">
+                                        <span className="bp-avatar sm">{buyerInitials(gap.personaLabel)}</span>
+                                        <span>{gap.personaLabel}</span>
+                                      </div>
+                                      <p>{gap.question}</p>
+                                      <small>{gap.reason}</small>
+                                    </article>
+                                  ))}
+                                </div>
+                              )}
+                            </section>
+
+                            <section className="bp-side-card">
+                              <div className="bp-section-head">
+                                <div>
+                                  <div className="bp-eyebrow">Regression evals</div>
+                                  <h4>Suggested golden questions</h4>
+                                </div>
+                                <span className="bp-count">{buyerPanelData.latest.suggestedQuestions.length}</span>
+                              </div>
+                              {buyerPanelData.latest.suggestedQuestions.length === 0 ? (
+                                <div className="bp-empty-small">No suggested questions for this run.</div>
+                              ) : (
+                                <div className="bp-suggest-list">
+                                  {buyerPanelData.latest.suggestedQuestions.map((question: any, index: number) => (
+                                    <div className="bp-suggest-item" key={index}>
+                                      <span className={`bp-kind is-${question.kind}`}>{question.kind === 'gap' ? 'Gap' : 'Regression'}</span>
+                                      <span>{question.question}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="bp-apply-row">
+                                <label className="bp-switch-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={buyerPanelIncludeGaps}
+                                    onChange={(e) => setBuyerPanelIncludeGaps(e.target.checked)}
+                                  />
+                                  <span>Include gap assertions</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  className="dash-btn primary sm"
+                                  onClick={() => void applyBuyerPanelQuestions()}
+                                  disabled={buyerPanelBusy === 'apply' || buyerPanelData.latest.suggestedQuestions.length === 0}
+                                >
+                                  {buyerPanelBusy === 'apply' ? 'Adding…' : 'Add to golden evals'}
+                                </button>
+                              </div>
+                            </section>
+                          </aside>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
                   <div className="dash-inline-panel">
                     <div className="dash-inline-title">Qualifying questions (optional)</div>
                     <div className="dash-grid3">
@@ -5249,6 +5948,85 @@ export function Admin() {
                         />
                       </label>
                     </div>
+                  </div>
+
+                  <div className="dash-inline-panel help-doc-panel">
+                    <div className="dash-inline-title">Help center / Docs</div>
+                    <p className="dash-muted small">
+                      Turn this demo, recent transcripts and approved knowledge into a public help article, onboarding guide or FAQ. Publish it at a shareable link and embed it anywhere with an iframe.
+                    </p>
+                    <div className="help-doc-form">
+                      <label className="dash-field">
+                        <span>Format</span>
+                        <select value={helpDocKind} onChange={(e) => setHelpDocKind(e.target.value)}>
+                          <option value="article">Help article</option>
+                          <option value="onboarding">Onboarding guide</option>
+                          <option value="faq">FAQ</option>
+                        </select>
+                      </label>
+                      <label className="dash-field">
+                        <span>Title (optional)</span>
+                        <input
+                          value={helpDocTitle}
+                          onChange={(e) => setHelpDocTitle(e.target.value)}
+                          placeholder="Leave empty to generate a title"
+                        />
+                      </label>
+                    </div>
+                    <div className="dash-rec-actions">
+                      <button type="button" className="dash-btn primary sm" onClick={() => void generateHelpDoc()} disabled={!editingFlow || helpDocBusy === 'generate'}>
+                        {helpDocBusy === 'generate' ? 'Generating…' : 'Generate help doc'}
+                      </button>
+                      {!editingFlow && <span className="dash-muted small">Save the demo first to generate a help doc.</span>}
+                    </div>
+                    {helpDocMessage && <div className="dash-muted small">{helpDocMessage}</div>}
+                    {helpDocs.length === 0 ? (
+                      <div className="dash-muted small help-doc-empty">No help docs yet. Generate one from this demo’s content.</div>
+                    ) : (
+                      <div className="help-doc-list">
+                        {helpDocs.map((doc: any) => (
+                          <article className="help-doc-card" key={doc.id}>
+                            <div className="help-doc-card-main">
+                              <div className="help-doc-card-title">
+                                <strong>{doc.title}</strong>
+                                <span className={`dash-badge subtle ${doc.status === 'published' ? 'ok' : 'warn'}`}>{doc.status === 'published' ? 'Published' : 'Draft'}</span>
+                                <span className="help-doc-kind">{doc.typeLabel || doc.kind}</span>
+                              </div>
+                              <div className="dash-muted small">
+                                {doc.faq?.length || 0} FAQ · {doc.steps?.length || 0} step{(doc.steps?.length || 0) === 1 ? '' : 's'} · updated {fmtDate(doc.updatedAt)}
+                                {doc.status === 'published' ? ` · ${doc.viewCount || 0} view${(doc.viewCount || 0) === 1 ? '' : 's'}` : ''}
+                              </div>
+                            </div>
+                            <div className="help-doc-actions">
+                              {doc.status === 'published' && (
+                                <a className="dash-btn sm" href={doc.publicUrl} target="_blank" rel="noreferrer">Open</a>
+                              )}
+                              <button type="button" className="dash-btn sm" onClick={() => void copy(doc.status === 'published' ? doc.publicUrl : doc.embedUrl, 'Link copied')} disabled={doc.status !== 'published'}>
+                                Copy link
+                              </button>
+                              <button type="button" className="dash-btn sm" onClick={() => void copy(doc.embedSnippet, 'Embed code copied')} disabled={doc.status !== 'published'}>
+                                Copy embed
+                              </button>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void setHelpDocPublished(doc, doc.status !== 'published')}
+                                disabled={Boolean(helpDocBusy)}
+                              >
+                                {helpDocBusy === `${doc.status !== 'published' ? 'publish' : 'unpublish'}:${doc.id}`
+                                  ? 'Working…'
+                                  : doc.status === 'published'
+                                    ? 'Unpublish'
+                                    : 'Publish'}
+                              </button>
+                              <button type="button" className="dash-btn sm danger" onClick={() => void deleteHelpDoc(doc)} disabled={Boolean(helpDocBusy)}>
+                                Delete
+                              </button>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </>
               )}
@@ -5536,6 +6314,118 @@ export function Admin() {
                       ))}
                     </div>
                   )}
+                  <section className="dash-inline-panel self-heal-panel" style={{ marginTop: 14 }}>
+                    <div className="self-heal-head">
+                      <div className="dash-inline-title">Self-healing demo</div>
+                      {selfHealData?.selfHeal?.lastStatus && (
+                        <span className={`dash-badge subtle ${selfHealData.selfHeal.lastStatus === 'healthy' ? 'ok' : selfHealData.selfHeal.lastStatus === 'healed' ? 'ok' : selfHealData.selfHeal.lastStatus === 'broken' ? 'fail' : 'warn'}`}>
+                          {String(selfHealData.selfHeal.lastStatus).replace('_', ' ')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="dash-muted small">
+                      Periodic synthetic checks detect broken screens and hotspots, apply safe configuration fixes, re-record changed mapped screens, save healthy snapshots and roll back when a repair fails. Failures alert the optional webhook and Slack.
+                    </p>
+                    <div className="self-heal-toggles">
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.enabled} onChange={(e) => setSelfHealForm({ ...selfHealForm, enabled: e.target.checked })} />
+                        <span>Enable scheduled monitoring</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.autoRepair} onChange={(e) => setSelfHealForm({ ...selfHealForm, autoRepair: e.target.checked })} />
+                        <span>Auto re-record broken screens</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.autoRollback} onChange={(e) => setSelfHealForm({ ...selfHealForm, autoRollback: e.target.checked })} />
+                        <span>Rollback on failed repair</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.slack} onChange={(e) => setSelfHealForm({ ...selfHealForm, slack: e.target.checked })} />
+                        <span>Slack alerts</span>
+                      </label>
+                    </div>
+                    <label className="dash-field">
+                      <span>Alert webhook URL (optional)</span>
+                      <input
+                        type="url"
+                        value={selfHealForm.webhookUrl}
+                        onChange={(e) => setSelfHealForm({ ...selfHealForm, webhookUrl: e.target.value })}
+                        placeholder="https://hooks.example.com/remona-self-heal"
+                      />
+                    </label>
+                    <div className="dash-rec-actions">
+                      <button type="button" className="dash-btn primary sm" onClick={() => void saveSelfHealSettings()} disabled={!editingFlow || selfHealBusy === 'save'}>
+                        {selfHealBusy === 'save' ? 'Saving…' : 'Save self-heal settings'}
+                      </button>
+                      <button type="button" className="dash-btn sm" onClick={() => void runSelfHealNow()} disabled={!editingFlow || selfHealBusy === 'run' || (form.screens || []).length === 0}>
+                        {selfHealBusy === 'run' ? 'Healing…' : 'Run self-heal now'}
+                      </button>
+                      <button type="button" className="dash-btn sm" onClick={() => void captureSelfHealSnapshot()} disabled={!editingFlow || selfHealBusy === 'snapshot'}>
+                        {selfHealBusy === 'snapshot' ? 'Saving…' : 'Save healthy snapshot'}
+                      </button>
+                      {(selfHealData?.snapshots || []).length > 0 && (
+                        <button
+                          type="button"
+                          className="dash-btn sm"
+                          onClick={() => void rollbackSelfHeal()}
+                          disabled={Boolean(selfHealBusy)}
+                        >
+                          {selfHealBusy === 'rollback:latest' ? 'Rolling back…' : 'Rollback latest'}
+                        </button>
+                      )}
+                      {!editingFlow && <span className="dash-muted small">Save the demo first to enable self-healing.</span>}
+                    </div>
+                    {selfHealMessage && <div className="dash-muted small">{selfHealMessage}</div>}
+                    {selfHealData?.selfHeal?.lastMessage && (
+                      <div className="dash-muted small">
+                        Last run {fmtDate(selfHealData.selfHeal.lastRunAt)}: {selfHealData.selfHeal.lastMessage}
+                        {selfHealData.selfHeal.consecutiveFailures ? ` · ${selfHealData.selfHeal.consecutiveFailures} consecutive failure(s)` : ''}
+                        {selfHealData.selfHeal.lastAlertAt ? ` · alert ${selfHealData.selfHeal.lastAlertOk ? 'sent' : 'failed'} ${fmtDate(selfHealData.selfHeal.lastAlertAt)}` : ''}
+                      </div>
+                    )}
+                    {selfHealReport && (
+                      <div className="self-heal-result">
+                        <div className="self-heal-summary">
+                          <span className={`dash-badge subtle ${selfHealReport.status === 'healthy' || selfHealReport.status === 'healed' ? 'ok' : 'warn'}`}>
+                            {String(selfHealReport.status).replace('_', ' ')}
+                          </span>
+                          {selfHealReport.report?.health && (
+                            <span className="dash-badge subtle">Health {selfHealReport.report.health.score}/100 · {selfHealReport.report.health.grade}</span>
+                          )}
+                          {(selfHealReport.actions || []).map((action: string, index: number) => (
+                            <span key={index} className="dash-badge subtle">{action}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(selfHealData?.snapshots || []).length > 0 && (
+                      <div className="self-heal-snapshots">
+                        <div className="dash-inline-title">Healthy snapshots ({selfHealData.snapshots.length})</div>
+                        <ul>
+                          {selfHealData.snapshots.map((snapshot: any) => (
+                            <li key={snapshot.id}>
+                              <div>
+                                <strong>{snapshot.reason}</strong>
+                                <div className="dash-muted small">
+                                  {fmtDate(snapshot.createdAt)}
+                                  {snapshot.healthScore !== undefined ? ` · health ${snapshot.healthScore}${snapshot.healthGrade ? ` (${snapshot.healthGrade})` : ''}` : ''}
+                                  {` · ${snapshot.screens} screen${snapshot.screens === 1 ? '' : 's'}`}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void rollbackSelfHeal(snapshot.id)}
+                                disabled={Boolean(selfHealBusy)}
+                              >
+                                {selfHealBusy === `rollback:${snapshot.id}` ? 'Restoring…' : 'Restore'}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
                 </>
               )}
 
@@ -5751,7 +6641,7 @@ export function Admin() {
                     <div className="dash-inline-title">Named share links (track which place brings people)</div>
                     {editingFlow ? (
                       <>
-                        <div className="dash-link-row">
+                        <div className="dash-link-row share-link-create">
                           <input
                             placeholder="e.g. Weekly email, Instagram ad, Help centre"
                             value={newLinkName}
@@ -5781,16 +6671,13 @@ export function Admin() {
                           <span>Sign the link (HMAC signature; expires after 7 days if no expiry is selected)</span>
                         </label>
                         {shareLinks.length > 0 && (
-                          <table className="dash-table compact">
+                          <table className="dash-table compact share-links-table">
                             <thead>
                               <tr>
                                 <th>Name</th>
                                 <th>Access</th>
                                 <th>Address</th>
-                                <th>Clicks</th>
-                                <th>Sessions</th>
-                                <th>Minutes</th>
-                                <th>Stars</th>
+                                <th>Activity</th>
                                 <th />
                               </tr>
                             </thead>
@@ -5809,38 +6696,68 @@ export function Admin() {
                                 const avg = l.avg_rating ?? computedAvg;
                                 return (
                                   <tr key={l.id}>
-                                    <td>{l.name}</td>
                                     <td>
-                                      {l.signed && <span className="dash-badge subtle">signed</span>}{' '}
-                                      {l.expiresAt ? (
-                                        <span className={`dash-badge subtle ${l.expired ? 'fail' : ''}`}>
-                                          {l.expired ? 'expired' : `expires ${fmtDate(l.expiresAt)}`}
-                                        </span>
-                                      ) : (
-                                        <span className="dash-muted small">no expiry</span>
+                                      <div>{l.name}</div>
+                                      {l.crm && (
+                                        <div className="dash-muted small">
+                                          {[l.crm.provider, l.crm.event, l.personalization?.company || l.personalization?.email]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </div>
                                       )}
                                     </td>
                                     <td>
-                                      <code>{l.url || `${origin}/l/${l.code}`}</code>
+                                      <div className="share-link-access">
+                                        {l.crm && <span className="dash-badge subtle">CRM</span>}
+                                        {l.signed && <span className="dash-badge subtle">signed</span>}
+                                        {l.revoked && <span className="dash-badge subtle fail">revoked</span>}
+                                        {l.expiresAt ? (
+                                          <span className={`dash-badge subtle ${l.expired ? 'fail' : ''}`}>
+                                            {l.expired ? 'expired' : `expires ${new Date(l.expiresAt).toLocaleDateString()}`}
+                                          </span>
+                                        ) : (
+                                          <span className="dash-muted small">no expiry</span>
+                                        )}
+                                      </div>
                                     </td>
-                                    <td>{l.clicks}</td>
-                                    <td>{sessionsCount}</td>
-                                    <td>{minutes}</td>
-                                    <td>{avg != null ? avg.toFixed(1) : '—'}</td>
-                                    <td className="right">
-                                      <button
-                                        type="button"
-                                        className="dash-btn sm"
-                                        onClick={() => void copy(l.url || `${origin}/l/${l.code}`, 'Link copied')}
-                                      >
-                                        Copy
-                                      </button>
-                                      <button type="button" className="dash-btn sm" onClick={() => void renameShareLink(l)}>
-                                        Rename
-                                      </button>
-                                      <button type="button" className="dash-btn sm danger" onClick={() => void removeShareLink(l.id)}>
-                                        ×
-                                      </button>
+                                    <td>
+                                      <code className="share-link-url" title={l.url || `${origin}/l/${l.code}`}>
+                                        {origin}/l/{l.code}
+                                      </code>
+                                    </td>
+                                    <td>
+                                      <div className="share-link-stats">
+                                        <span>{l.clicks} clicks</span>
+                                        <span>{sessionsCount} sessions</span>
+                                        <span>{minutes} min</span>
+                                        {avg != null && <span>★ {avg.toFixed(1)}</span>}
+                                      </div>
+                                    </td>
+                                    <td>
+                                      <div className="share-link-actions">
+                                        {!l.revoked && !l.expired && (
+                                          <button
+                                            type="button"
+                                            className="dash-btn sm"
+                                            onClick={() => void copy(l.url || `${origin}/l/${l.code}`, 'Link copied')}
+                                          >
+                                            Copy
+                                          </button>
+                                        )}
+                                        {!l.revoked && (
+                                          <button type="button" className="dash-btn sm" onClick={() => void renameShareLink(l)}>
+                                            Rename
+                                          </button>
+                                        )}
+                                        {!l.revoked && (
+                                          <button type="button" className="dash-btn sm danger" onClick={() => void revokeShareLink(l)}>
+                                            Revoke
+                                          </button>
+                                        )}
+                                        <button type="button" className="dash-btn sm danger" onClick={() => void removeShareLink(l.id)}>
+                                          ×
+                                        </button>
+                                      </div>
                                     </td>
                                   </tr>
                                 );
@@ -8265,6 +9182,168 @@ export function Admin() {
                   </div>
                 </form>
                 {handoffMessage && <div className="dash-muted small">{handoffMessage}</div>}
+              </section>
+
+              <section className="dash-card" aria-labelledby="crm-webhook-title">
+                <div className="dash-section-head">
+                  <h3 id="crm-webhook-title">CRM-triggered demo links</h3>
+                  <span className={`dash-badge subtle ${crmWebhook?.configured && crmWebhook?.enabled ? 'ok' : ''}`}>
+                    {crmWebhook ? (crmWebhook.configured ? (crmWebhook.enabled ? 'connected' : 'paused') : 'not configured') : 'loading'}
+                  </span>
+                </div>
+                <p className="dash-muted small">
+                  Turn HubSpot, Pipedrive, Salesforce or any CRM webhook into a private personalized demo link. Buyer context is stored server-side, links are signed and expiring, and every link can be revoked instantly.
+                </p>
+                {crmWebhook ? (
+                  <>
+                    {crmWebhook.lastReceivedAt && (
+                      <div className="dash-muted small" style={{ marginTop: 6 }}>
+                        Last event received {fmtDate(crmWebhook.lastReceivedAt)}.
+                      </div>
+                    )}
+                    <div className="dash-inline-panel">
+                      <div className="dash-inline-title">Webhook endpoint</div>
+                      <div className="dash-link-row">
+                        <input readOnly value={crmWebhook.endpoint} aria-label="CRM webhook endpoint" />
+                        <button type="button" className="dash-btn sm" onClick={() => void copy(crmWebhook.endpoint, 'CRM webhook URL copied')}>
+                          Copy
+                        </button>
+                      </div>
+                      {crmSecret ? (
+                        <>
+                          <div className="dash-inline-title" style={{ marginTop: 10 }}>Webhook secret (shown once)</div>
+                          <div className="dash-link-row">
+                            <input readOnly value={crmSecret} aria-label="CRM webhook secret" />
+                            <button type="button" className="dash-btn sm" onClick={() => void copy(crmSecret, 'CRM webhook secret copied')}>
+                              Copy
+                            </button>
+                          </div>
+                          <div className="dash-hint">
+                            Store this secret in your CRM. Only a hash is kept on the server; it cannot be shown again.
+                          </div>
+                        </>
+                      ) : (
+                        <div className="dash-muted small" style={{ marginTop: 8 }}>
+                          {crmWebhook.configured
+                            ? `Secret configured (${crmWebhook.prefix || 'hidden'}…). Rotate to issue a new secret; the old one stops working immediately.`
+                            : 'Generate a secret and send it with each CRM event as X-Remona-CRM-Secret.'}
+                        </div>
+                      )}
+                    </div>
+                    <form className="dash-form" onSubmit={saveCrmWebhook}>
+                      <label className="dash-field">
+                        <span>Default demo for CRM events</span>
+                        <select
+                          value={crmForm.defaultFlowId}
+                          onChange={(e) => setCrmForm({ ...crmForm, defaultFlowId: e.target.value })}
+                        >
+                          <option value="">First active demo</option>
+                          {flows
+                            .filter((flow) => flow.status !== 'archived')
+                            .map((flow) => (
+                              <option key={flow.id} value={flow.id}>
+                                {flow.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <div className="dash-grid2">
+                        <label className="dash-field">
+                          <span>Link lifetime (hours, 0 = no expiry)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={43800}
+                            value={crmForm.defaultTtlHours}
+                            onChange={(e) => setCrmForm({ ...crmForm, defaultTtlHours: e.target.value })}
+                          />
+                        </label>
+                        <label className="dash-field checkbox crm-check">
+                          <input
+                            type="checkbox"
+                            checked={crmForm.autoVideo}
+                            onChange={(e) => setCrmForm({ ...crmForm, autoVideo: e.target.checked })}
+                          />
+                          <span>Queue a personalized walkthrough video with each link</span>
+                        </label>
+                      </div>
+                      <label className="dash-field checkbox">
+                        <input
+                          type="checkbox"
+                          checked={crmForm.enabled}
+                          onChange={(e) => setCrmForm({ ...crmForm, enabled: e.target.checked })}
+                        />
+                        <span>Accept CRM events on the webhook endpoint</span>
+                      </label>
+                      <div className="dash-rec-actions">
+                        <button type="submit" className="dash-btn primary sm" disabled={crmBusy}>
+                          {crmBusy ? 'Saving…' : 'Save CRM settings'}
+                        </button>
+                        <button type="button" className="dash-btn sm" onClick={() => void rotateCrmWebhook()} disabled={crmBusy}>
+                          {crmWebhook.configured ? 'Rotate secret' : 'Generate secret'}
+                        </button>
+                      </div>
+                    </form>
+                    {crmMessage && <div className="dash-muted small">{crmMessage}</div>}
+                    <details style={{ marginTop: 8 }}>
+                      <summary className="dash-muted small">Example CRM event</summary>
+                      <pre className="dash-code">{`POST ${crmWebhook.endpoint}
+X-Remona-CRM-Secret: YOUR_SECRET
+Content-Type: application/json
+
+{
+  "event": "lead.created",
+  "provider": "hubspot",
+  "lead": { "id": "lead-1", "email": "ana@acme.com", "name": "Ana Petrovic", "company": "Acme Inc." },
+  "deal": { "id": "deal-1", "stage": "qualified", "amount": 4200, "currency": "EUR" },
+  "goal": "create the first invoice"
+}`}</pre>
+                    </details>
+                    {crmLinks.length > 0 && (
+                      <div style={{ marginTop: 10 }}>
+                        <div className="dash-inline-title">Recent CRM links</div>
+                        <ul className="finding-list">
+                          {crmLinks.slice(0, 6).map((link) => (
+                            <li key={link.id}>
+                              <div>
+                                <strong>{link.personalization?.name || link.personalization?.company || link.personalization?.email || link.name}</strong>{' '}
+                                {link.crm?.event && <span className="dash-badge subtle">{link.crm.event}</span>}{' '}
+                                {link.revoked ? (
+                                  <span className="dash-badge subtle fail">revoked</span>
+                                ) : link.expired ? (
+                                  <span className="dash-badge subtle fail">expired</span>
+                                ) : null}
+                                <div className="dash-muted small">
+                                  {[link.demoName || link.demoId, link.crm?.stage, link.crm?.provider, link.personalization?.company]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              </div>
+                              <div className="dash-rec-actions">
+                                {!link.revoked && !link.expired && (
+                                  <button
+                                    type="button"
+                                    className="dash-btn sm"
+                                    onClick={() => void copy(link.url || `${origin}/l/${link.code}`, 'CRM link copied')}
+                                  >
+                                    Copy
+                                  </button>
+                                )}
+                                {!link.revoked && (
+                                  <button type="button" className="dash-btn sm danger" onClick={() => void revokeShareLink(link)}>
+                                    Revoke
+                                  </button>
+                                )}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="dash-muted small">Loading CRM webhook settings…</div>
+                )}
               </section>
 
               <section className="dash-card" aria-labelledby="marketplace-author-title">
