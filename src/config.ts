@@ -113,6 +113,8 @@ export const config = {
     autoProvision: !['0', 'false', 'off', 'no'].includes(String(process.env.REMONA_OIDC_AUTO_PROVISION || 'on').toLowerCase()),
   },
   meetingBotEnabled: !['0', 'false', 'off', 'no'].includes(String(process.env.REMONA_MEETING_BOT || 'on').toLowerCase()),
+  meetingWorkerMode: String(process.env.REMONA_MEETING_WORKER || 'inline').toLowerCase() === 'external' ? 'external' : 'inline' as 'external' | 'inline',
+  meetingWorkerPollMs: Math.max(500, Number(process.env.REMONA_MEETING_WORKER_POLL_MS || 2000)),
   meetingBotIntervalMs: Math.max(500, Number(process.env.REMONA_MEETING_SCHEDULER_INTERVAL_MS || 15_000)),
   meetingBotJoinTimeoutMs: Math.max(1000, Number(process.env.REMONA_MEETING_JOIN_TIMEOUT_MS || 20_000)),
   followupDelayDays: Number.isFinite(Number(process.env.FOLLOWUP_DELAY_DAYS))

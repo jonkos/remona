@@ -1704,6 +1704,7 @@ function load(): Db {
             ...(m.endedAt ? { endedAt: String(m.endedAt) } : {}),
             ...(m.error ? { error: String(m.error).slice(0, 500) } : {}),
             ...(m.detail ? { detail: String(m.detail).slice(0, 500) } : {}),
+            ...(m.stopRequestedAt ? { stopRequestedAt: String(m.stopRequestedAt) } : {}),
           })) as Meeting[]
       : [],
     marketplaceReviews: Array.isArray(loaded?.marketplaceReviews)
@@ -3244,6 +3245,10 @@ export function updateMeeting(id: string, patch: Partial<Meeting>, teamId?: stri
   if ('detail' in patch) {
     if (patch.detail) meeting.detail = String(patch.detail).slice(0, 500);
     else delete meeting.detail;
+  }
+  if ('stopRequestedAt' in patch) {
+    if (patch.stopRequestedAt) meeting.stopRequestedAt = String(patch.stopRequestedAt);
+    else delete meeting.stopRequestedAt;
   }
   meeting.updatedAt = now();
   save();

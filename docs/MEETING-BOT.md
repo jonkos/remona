@@ -89,12 +89,17 @@ Schedule body:
 | `REMONA_MEETING_SCHEDULER_INTERVAL_MS` | `15000` | How often due meetings are checked |
 | `REMONA_MEETING_JOIN_TIMEOUT_MS` | `20000` | How long to wait for the page to confirm the bot joined |
 | `CHROMIUM_PATH` | `/usr/bin/chromium` | Browser executable used for the bot |
+| `REMONA_MEETING_WORKER` | `inline` | `external` makes the web process only enqueue/mark meetings `joining`; run one or more `pnpm meeting:worker` processes against the same Postgres state (`DATABASE_URL`) so the browser bot runs outside the web process |
+| `REMONA_MEETING_WORKER_POLL_MS` | `2000` | External meeting-worker poll interval |
+| `REMONA_MEETING_WORKER_ONCE` | — | Set to `1` (or pass `--once`) to process one claimed meeting and exit |
 | `STT_CLOUD_PROVIDER` | `auto` | `openai` uses an OpenAI-compatible `/audio/transcriptions` endpoint (`OPENAI_STT_API_KEY`, or `OPENAI_API_KEY` when provider is explicitly `openai`), with local Whisper as fallback; `local`/`off` stay on `WHISPER_URL` |
+
+By default the bot runs inline in the web process. For worker separation set `REMONA_MEETING_WORKER=external` and run `pnpm meeting:worker` (or `node dist/meeting-worker.js --once`) as a separate process: the web server marks due/manual meetings `joining`, an atomic lock directory under `DATA_DIR/meeting-bot-locks/` lets one worker claim each meeting, and stop requests travel through the shared Postgres state (`DATABASE_URL` is required for external mode; without it keep `inline`). Stale locks from dead workers are released automatically on the next worker poll. `GET /api/health` reports `meetingBot.workerMode` and `workerPollMs`.
 
 The bot is a separate Chromium instance from demo call agents; every active meeting uses one browser. Plan host memory accordingly and avoid scheduling overlapping long meetings on small hosts.
 
-`GET /api/health` includes `meetingBot: { enabled, intervalMs, joinTimeoutMs, features: { chat, audio, screenShare, transcribe } }`.
+`GET /api/health` includes `meetingBot: { enabled, workerMode, workerPollMs, intervalMs, joinTimeoutMs, features: { chat, audio, screenShare, transcribe } }`.
 
 ## Tests
 
-`tests/meeting-bot.test.mjs` starts a mock meeting page and verifies: schedule validation, manual join (name filled, join button clicked, `joined` status and fixture join event), stop, scheduler auto-join of a due meeting, cancellation preventing a join, listing and deletion. `tests/meeting-bot-engagement.test.mjs` uses a mock meeting page plus a mock OpenAI TTS endpoint to verify chat posting, synthesized microphone greeting WAV and screen-share control click, including `botActions` state on the meeting. `tests/meeting-bot-transcript.test.mjs` uses a mock WebRTC meeting page and a mock Whisper endpoint to verify consent gating, WebRTC audio capture, transcript persistence, PII redaction, summary and handoff brief generation.
+`tests/meeting-bot.test.mjs` starts a mock meeting page and verifies: schedule validation, manual join (name filled, join button clicked, `joined` status and fixture join event), stop, scheduler auto-join of a due meeting, cancellation preventing a join, listing and deletion. `tests/meeting-worker.test.mjs` (requires `TEST_DATABASE_URL`) verifies `REMONA_MEETING_WORKER=external`: the server enqueues the meeting and a separate `meeting-worker --once` process claims it, joins the mock meeting, receives `/stop` through Postgres and exits with the meeting ended. `tests/meeting-bot-engagement.test.mjs` uses a mock meeting page plus a mock OpenAI TTS endpoint to verify chat posting, synthesized microphone greeting WAV and screen-share control click, including `botActions` state on the meeting. `tests/meeting-bot-transcript.test.mjs` uses a mock WebRTC meeting page and a mock Whisper endpoint to verify consent gating, WebRTC audio capture, transcript persistence, PII redaction, summary and handoff brief generation.

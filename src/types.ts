@@ -921,6 +921,8 @@ export type Meeting = {
   handoff?: HandoffBrief;
   handoffDeliveries?: CrmDelivery[];
   botActions?: MeetingBotActions;
+  /** Set by the server when an external worker should stop the running bot. */
+  stopRequestedAt?: string;
   status: MeetingStatus;
   createdAt: string;
   updatedAt: string;
