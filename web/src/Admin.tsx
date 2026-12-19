@@ -70,6 +70,7 @@ type Flow = {
   sandbox: Sandbox;
   screens: any[];
   screenDrift?: { at: string; results: Array<{ screenId: string; title: string; url: string; status: string; missingHotspots: string[]; hotspotCount: number; titleNow?: string; detail?: string }> };
+  selfHeal?: { enabled?: boolean; autoRepair?: boolean; autoRollback?: boolean; webhookUrl?: string; slack?: boolean; lastRunAt?: string; lastStatus?: string; lastMessage?: string; lastAction?: string; lastHealAt?: string; lastRollbackAt?: string; lastAlertAt?: string; lastAlertOk?: boolean; lastAlertDetail?: string; consecutiveFailures?: number };
   language: string;
   voiceProfileId?: string | null;
   pronunciations?: Array<{ from: string; to: string }>;
@@ -741,6 +742,11 @@ export function Admin() {
   const [driftBusy, setDriftBusy] = React.useState(false);
   const [driftMessage, setDriftMessage] = React.useState('');
   const [driftResults, setDriftResults] = React.useState<any[]>([]);
+  const [selfHealData, setSelfHealData] = React.useState<any>(null);
+  const [selfHealForm, setSelfHealForm] = React.useState({ enabled: false, autoRepair: true, autoRollback: true, webhookUrl: '', slack: false });
+  const [selfHealBusy, setSelfHealBusy] = React.useState('');
+  const [selfHealMessage, setSelfHealMessage] = React.useState('');
+  const [selfHealReport, setSelfHealReport] = React.useState<any>(null);
   const [evalBusy, setEvalBusy] = React.useState(false);
   const [evalResult, setEvalResult] = React.useState<any>(null);
   const [evalError, setEvalError] = React.useState('');
@@ -2213,6 +2219,9 @@ export function Admin() {
     resetEditorTracking(next);
     setDriftResults(flow.screenDrift?.results || []);
     setDriftMessage('');
+    setSelfHealData(null);
+    setSelfHealReport(null);
+    setSelfHealMessage('');
     setEvalResult(null);
     setEvalError('');
     setBuyerPanelData(null);
@@ -2224,6 +2233,7 @@ export function Admin() {
     setSaveError('');
     setEditorTab('basics');
     setView('editor');
+    void loadSelfHeal(flow.id);
     void loadBuyerPanel(flow.id);
     try {
       const res = await fetch(`/api/flows/${encodeURIComponent(flow.id)}/links`);
@@ -2941,6 +2951,126 @@ export function Admin() {
       setDriftMessage(String((err as Error)?.message || err));
     } finally {
       setDriftBusy(false);
+    }
+  };
+
+  const loadSelfHeal = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/self-heal`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setSelfHealData(data);
+      const settings = data.selfHeal || {};
+      setSelfHealForm({
+        enabled: Boolean(settings.enabled),
+        autoRepair: settings.autoRepair !== false,
+        autoRollback: settings.autoRollback !== false,
+        webhookUrl: settings.webhookUrl || '',
+        slack: Boolean(settings.slack),
+      });
+    } catch {
+      /* self-heal panel is optional */
+    }
+  };
+
+  const saveSelfHealSettings = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('save');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(selfHealForm),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) setEditingFlow(data.flow);
+      setSelfHealData(data);
+      setSelfHealMessage('Self-heal settings saved.');
+      flash('Self-heal settings saved');
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const runSelfHealNow = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('run');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deep: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) {
+        setEditingFlow(data.flow);
+        setForm(formFromFlow(data.flow));
+        resetEditorTracking(formFromFlow(data.flow));
+      }
+      setSelfHealReport(data);
+      setSelfHealMessage(data.message || `Self-heal finished: ${data.status}`);
+      flash(data.message || `Self-heal: ${data.status}`);
+      await reloadFlows();
+      await loadSelfHeal(editingFlow.id);
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const captureSelfHealSnapshot = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('snapshot');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/snapshot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'manual snapshot' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setSelfHealData(data);
+      setSelfHealMessage(data.created ? 'Healthy snapshot saved.' : 'Current state already matches the latest snapshot.');
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const rollbackSelfHeal = async (snapshotId?: string) => {
+    if (!editingFlow) return;
+    setSelfHealBusy(`rollback:${snapshotId || 'latest'}`);
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(snapshotId ? { snapshotId } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) {
+        setEditingFlow(data.flow);
+        setForm(formFromFlow(data.flow));
+        resetEditorTracking(formFromFlow(data.flow));
+      }
+      setSelfHealData(data);
+      setSelfHealMessage(data.rolledBackTo ? `Restored snapshot ${data.rolledBackTo}.` : 'Rollback complete.');
+      flash('Demo rolled back to a healthy snapshot');
+      await reloadFlows();
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
     }
   };
 
@@ -5765,6 +5895,118 @@ export function Admin() {
                       ))}
                     </div>
                   )}
+                  <section className="dash-inline-panel self-heal-panel" style={{ marginTop: 14 }}>
+                    <div className="self-heal-head">
+                      <div className="dash-inline-title">Self-healing demo</div>
+                      {selfHealData?.selfHeal?.lastStatus && (
+                        <span className={`dash-badge subtle ${selfHealData.selfHeal.lastStatus === 'healthy' ? 'ok' : selfHealData.selfHeal.lastStatus === 'healed' ? 'ok' : selfHealData.selfHeal.lastStatus === 'broken' ? 'fail' : 'warn'}`}>
+                          {String(selfHealData.selfHeal.lastStatus).replace('_', ' ')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="dash-muted small">
+                      Periodic synthetic checks detect broken screens and hotspots, apply safe configuration fixes, re-record changed mapped screens, save healthy snapshots and roll back when a repair fails. Failures alert the optional webhook and Slack.
+                    </p>
+                    <div className="self-heal-toggles">
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.enabled} onChange={(e) => setSelfHealForm({ ...selfHealForm, enabled: e.target.checked })} />
+                        <span>Enable scheduled monitoring</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.autoRepair} onChange={(e) => setSelfHealForm({ ...selfHealForm, autoRepair: e.target.checked })} />
+                        <span>Auto re-record broken screens</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.autoRollback} onChange={(e) => setSelfHealForm({ ...selfHealForm, autoRollback: e.target.checked })} />
+                        <span>Rollback on failed repair</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.slack} onChange={(e) => setSelfHealForm({ ...selfHealForm, slack: e.target.checked })} />
+                        <span>Slack alerts</span>
+                      </label>
+                    </div>
+                    <label className="dash-field">
+                      <span>Alert webhook URL (optional)</span>
+                      <input
+                        type="url"
+                        value={selfHealForm.webhookUrl}
+                        onChange={(e) => setSelfHealForm({ ...selfHealForm, webhookUrl: e.target.value })}
+                        placeholder="https://hooks.example.com/remona-self-heal"
+                      />
+                    </label>
+                    <div className="dash-rec-actions">
+                      <button type="button" className="dash-btn primary sm" onClick={() => void saveSelfHealSettings()} disabled={!editingFlow || selfHealBusy === 'save'}>
+                        {selfHealBusy === 'save' ? 'Saving…' : 'Save self-heal settings'}
+                      </button>
+                      <button type="button" className="dash-btn sm" onClick={() => void runSelfHealNow()} disabled={!editingFlow || selfHealBusy === 'run' || (form.screens || []).length === 0}>
+                        {selfHealBusy === 'run' ? 'Healing…' : 'Run self-heal now'}
+                      </button>
+                      <button type="button" className="dash-btn sm" onClick={() => void captureSelfHealSnapshot()} disabled={!editingFlow || selfHealBusy === 'snapshot'}>
+                        {selfHealBusy === 'snapshot' ? 'Saving…' : 'Save healthy snapshot'}
+                      </button>
+                      {(selfHealData?.snapshots || []).length > 0 && (
+                        <button
+                          type="button"
+                          className="dash-btn sm"
+                          onClick={() => void rollbackSelfHeal()}
+                          disabled={Boolean(selfHealBusy)}
+                        >
+                          {selfHealBusy === 'rollback:latest' ? 'Rolling back…' : 'Rollback latest'}
+                        </button>
+                      )}
+                      {!editingFlow && <span className="dash-muted small">Save the demo first to enable self-healing.</span>}
+                    </div>
+                    {selfHealMessage && <div className="dash-muted small">{selfHealMessage}</div>}
+                    {selfHealData?.selfHeal?.lastMessage && (
+                      <div className="dash-muted small">
+                        Last run {fmtDate(selfHealData.selfHeal.lastRunAt)}: {selfHealData.selfHeal.lastMessage}
+                        {selfHealData.selfHeal.consecutiveFailures ? ` · ${selfHealData.selfHeal.consecutiveFailures} consecutive failure(s)` : ''}
+                        {selfHealData.selfHeal.lastAlertAt ? ` · alert ${selfHealData.selfHeal.lastAlertOk ? 'sent' : 'failed'} ${fmtDate(selfHealData.selfHeal.lastAlertAt)}` : ''}
+                      </div>
+                    )}
+                    {selfHealReport && (
+                      <div className="self-heal-result">
+                        <div className="self-heal-summary">
+                          <span className={`dash-badge subtle ${selfHealReport.status === 'healthy' || selfHealReport.status === 'healed' ? 'ok' : 'warn'}`}>
+                            {String(selfHealReport.status).replace('_', ' ')}
+                          </span>
+                          {selfHealReport.report?.health && (
+                            <span className="dash-badge subtle">Health {selfHealReport.report.health.score}/100 · {selfHealReport.report.health.grade}</span>
+                          )}
+                          {(selfHealReport.actions || []).map((action: string, index: number) => (
+                            <span key={index} className="dash-badge subtle">{action}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(selfHealData?.snapshots || []).length > 0 && (
+                      <div className="self-heal-snapshots">
+                        <div className="dash-inline-title">Healthy snapshots ({selfHealData.snapshots.length})</div>
+                        <ul>
+                          {selfHealData.snapshots.map((snapshot: any) => (
+                            <li key={snapshot.id}>
+                              <div>
+                                <strong>{snapshot.reason}</strong>
+                                <div className="dash-muted small">
+                                  {fmtDate(snapshot.createdAt)}
+                                  {snapshot.healthScore !== undefined ? ` · health ${snapshot.healthScore}${snapshot.healthGrade ? ` (${snapshot.healthGrade})` : ''}` : ''}
+                                  {` · ${snapshot.screens} screen${snapshot.screens === 1 ? '' : 's'}`}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void rollbackSelfHeal(snapshot.id)}
+                                disabled={Boolean(selfHealBusy)}
+                              >
+                                {selfHealBusy === `rollback:${snapshot.id}` ? 'Restoring…' : 'Restore'}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
                 </>
               )}
 
