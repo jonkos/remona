@@ -2988,6 +2988,17 @@ a { color: var(--accent); }
 @media (max-width: 900px) { .ops-summary-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 560px) { .ops-summary-grid { grid-template-columns: 1fr; } .ops-queue-item { flex-direction: column; } }
 
+/* Self-healing demo */
+.self-heal-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.self-heal-toggles { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 6px 10px; margin: 8px 0 10px; }
+.self-heal-toggles .dash-field { margin: 0; flex-direction: row; align-items: center; gap: 6px; }
+.self-heal-panel .dash-field { margin-bottom: 8px; }
+.self-heal-result { margin-top: 10px; }
+.self-heal-summary { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.self-heal-snapshots { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.self-heal-snapshots ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.self-heal-snapshots li { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 1px solid var(--line); border-radius: 9px; padding: 8px 10px; background: var(--surface); font-size: 12px; }
+
 /* Analytics export, funnel cohorts and scheduled reports */
 .funnel-cohort-head {
   display: flex;
