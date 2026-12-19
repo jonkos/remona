@@ -912,6 +912,8 @@ export type Team = {
   dataRetentionDays?: number;
   /** Scheduled analytics reports via email/webhook. */
   reporting?: TeamReporting;
+  /** CRM webhook that turns lead and deal events into personalized demo links. */
+  crmWebhook?: CrmWebhookConfig;
   /** Marketplace author profile and author verification state. */
   marketplaceAuthor?: MarketplaceAuthorProfile;
   createdAt: string;
@@ -1026,11 +1028,45 @@ export type ShareLink = {
   clickKeys?: string[];
   /** Removed links stay resolvable so links already shared keep working. */
   removedAt?: string;
+  /** Revoked links stop resolving immediately and cannot create new sessions. */
+  revokedAt?: string;
   /** Optional ISO expiry; after this time /l/<code> and session creation reject the link. */
   expiresAt?: string;
   /** Require a valid HMAC exp/sig signature on /l/<code> and session creation. */
   signed?: boolean;
+  /** Buyer context stored server-side so private details never appear in the URL. */
+  personalization?: DemoPersonalization;
+  /** Present when the link was created automatically from a CRM event. */
+  crm?: CrmLinkMeta;
+  /** Personal walkthrough video queued for this link, when requested. */
+  videoJobId?: string;
   createdAt: string;
+};
+
+export type CrmLinkMeta = {
+  provider?: string;
+  event?: string;
+  externalId?: string;
+  contactId?: string;
+  leadId?: string;
+  dealId?: string;
+  stage?: string;
+  owner?: string;
+  amount?: number;
+  currency?: string;
+};
+
+export type CrmWebhookConfig = {
+  enabled?: boolean;
+  /** SHA-256 of the webhook secret. The plaintext secret is shown once on rotation. */
+  secretHash?: string;
+  /** Short non-secret prefix shown in the dashboard so admins can identify the active secret. */
+  secretPrefix?: string;
+  defaultFlowId?: string;
+  autoVideo?: boolean;
+  defaultTtlHours?: number;
+  lastReceivedAt?: string;
+  updatedAt?: string;
 };
 
 export type InteractiveElement = {

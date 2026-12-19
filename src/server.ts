@@ -55,6 +55,7 @@ import {
 import { normalizeLeadRouting, routeLead } from './routing.js';
 import { ALL_ROLES, ROLE_DESCRIPTIONS, invitableRole, isReadOnlyRole, isStaffRole, normalizeRole } from './roles.js';
 import { linkExpired, signedShareLinkUrl, verifyShareLinkSignature } from './signed-links.js';
+import { cleanPersonalization, personalizeFlow, personalizationFromParts } from './personalize.js';
 import * as store from './store.js';
 import {
   applyPronunciations,
@@ -268,6 +269,7 @@ function isPublicApi(req: any): boolean {
   if (url.startsWith('/api/auth/')) return true;
   if (url === '/api/health' || url === '/api/tts' || url === '/api/stt' || url === '/api/qr' || url === '/api/billing/webhook') return true;
   if (url.startsWith('/api/d/') || url.startsWith('/api/v1/') || url.startsWith('/api/public/')) return true;
+  if (url === '/api/crm/events') return true;
   if (url.startsWith('/api/portal/')) return true;
   if (url.startsWith('/api/marketplace/')) return true;
   if (url === '/api/domains/resolve') return true;
@@ -545,19 +547,23 @@ function linkView(req: any, flow: Flow, link: any) {
   const url = link.signed
     ? signedShareLinkUrl(store.getMediaSecret(), baseFor(req), link.code, link.expiresAt)
     : `${baseFor(req)}/l/${link.code}`;
+  const videoJob = link.videoJobId ? getVideoJob(link.videoJobId) : undefined;
   return {
     ...link,
     url,
     expired: linkExpired(link),
+    revoked: Boolean(link.revokedAt),
     sessions: linked.length,
     minutes: Math.round((seconds / 60) * 10) / 10,
     avg_rating: rated.length
       ? Math.round((rated.reduce((a, s) => a + (s.rating || 0), 0) / rated.length) * 10) / 10
       : null,
+    ...(videoJob ? { video: signJob(videoJob) } : {}),
   };
 }
 
 function shareLinkProblem(link: any, values: { exp?: unknown; sig?: unknown }): { status: number; error: string } | null {
+  if (link.revokedAt) return { status: 410, error: 'This demo link has been revoked.' };
   if (linkExpired(link)) return { status: 410, error: 'This demo link has expired.' };
   if (link.signed) {
     const verified = verifyShareLinkSignature(store.getMediaSecret(), link.code, values.exp, values.sig);
@@ -584,6 +590,16 @@ function linkAccessFromBody(body: any): { expiresAt?: string; signed?: boolean }
     out.expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString();
   }
   return out;
+}
+
+function linkPersonalizationFor(flow: Flow, values: Record<string, any>): DemoPersonalization | undefined {
+  const raw = values?.remona_link || values?.linkCode;
+  if (!raw) return undefined;
+  const link = store.findShareLinkByCode(String(raw));
+  if (!link || link.demoId !== flow.id) return undefined;
+  const problem = shareLinkProblem(link, { exp: values?.exp, sig: values?.sig });
+  if (problem) return undefined;
+  return link.personalization;
 }
 
 function requestHostname(req: any): string {
@@ -666,63 +682,6 @@ async function verifyDomainDns(team: any, domain: any): Promise<{ ok: boolean; e
     errors.push(`CNAME: ${(err as Error).message || String(err)}`);
   }
   return { ok: false, error: errors.join('; ').slice(0, 400) };
-}
-
-function cleanPersonalization(input: any = {}): DemoPersonalization | undefined {
-  const out: DemoPersonalization = {};
-  for (const key of ['uid', 'name', 'email', 'company', 'plan', 'goal'] as const) {
-    const value = input?.[key];
-    if (typeof value === 'string' && value.trim()) out[key] = value.trim().slice(0, 240);
-  }
-  return Object.keys(out).length ? out : undefined;
-}
-
-function personalizationFromParts(visitor: any, source: any, extra: any = {}): DemoPersonalization | undefined {
-  const src = source || {};
-  return cleanPersonalization({
-    ...extra,
-    uid: extra?.uid || visitor?.id || src.uid,
-    name: extra?.name || visitor?.name || src.name,
-    email: extra?.email || visitor?.email || src.email,
-    company: extra?.company || visitor?.company || src.company,
-    plan: extra?.plan || src.plan || src.p_plan || src.pricing,
-    goal: extra?.goal || src.goal || src.brief || src.p_goal,
-  });
-}
-
-function applyPersonalizationText(text: string, p?: DemoPersonalization): string {
-  if (!text || !p) return text || '';
-  const values: Record<string, string> = {
-    uid: p.uid || '',
-    name: p.name || '',
-    email: p.email || '',
-    company: p.company || '',
-    plan: p.plan || '',
-    goal: p.goal || '',
-  };
-  const hasPlaceholder = /\{(?:uid|name|email|company|plan|goal)\}/i.test(text);
-  let out = text.replace(/\{(?:uid|name|email|company|plan|goal)\}/gi, (m) => values[m.slice(1, -1).toLowerCase()] || '');
-  if (!hasPlaceholder && (p.name || p.company || p.goal)) {
-    const intro = [
-      p.name ? `Hi ${p.name}.` : 'Hi.',
-      p.company ? `I'll tailor this demo for ${p.company}.` : '',
-      p.goal ? `We'll focus on ${p.goal}.` : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-    out = out ? `${intro} ${out}` : intro;
-  }
-  return out.replace(/\s+/g, ' ').trim();
-}
-
-function personalizeFlow(flow: Flow, p?: DemoPersonalization): Flow {
-  if (!p) return flow;
-  return {
-    ...flow,
-    opening: applyPersonalizationText(flow.opening, p),
-    headline: applyPersonalizationText(flow.headline, p),
-    ctaLabel: applyPersonalizationText(flow.ctaLabel, p),
-  };
 }
 
 function personalizedLinkFor(req: any, flow: Flow, p: DemoPersonalization): string {
@@ -6664,6 +6623,306 @@ app.delete('/api/links/:id', async (req, reply) => {
   return ok ? { ok: true } : reply.code(404).send({ error: 'link not found' });
 });
 
+app.post('/api/links/:id/revoke', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const existing = store.listShareLinks(undefined, teamId).find((l) => l.id === String((req.params as any).id));
+  if (!existing) return reply.code(404).send({ error: 'link not found' });
+  const link = store.revokeShareLink(existing.id, teamId);
+  if (!link) return reply.code(404).send({ error: 'link not found' });
+  const flow = store.getFlow(link.demoId, teamId);
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  audit(req, 'link.revoked', `${flow.name}: ${link.name}`);
+  return { link: linkView(req, flow, link) };
+});
+
+/* ------------------------------ CRM-triggered personalized demo links ------------------------------ */
+
+function crmWebhookView(req: any, team: Team) {
+  const cfg = team.crmWebhook || {};
+  return {
+    endpoint: `${baseFor(req)}/api/crm/events`,
+    configured: Boolean(cfg.secretHash),
+    enabled: Boolean(cfg.secretHash) && cfg.enabled !== false,
+    prefix: cfg.secretPrefix || null,
+    defaultFlowId: cfg.defaultFlowId || null,
+    autoVideo: Boolean(cfg.autoVideo),
+    defaultTtlHours: cfg.defaultTtlHours !== undefined ? cfg.defaultTtlHours : 168,
+    lastReceivedAt: cfg.lastReceivedAt || null,
+    updatedAt: cfg.updatedAt || null,
+  };
+}
+
+function crmSecretFromRequest(req: any): string {
+  const header = String(req.headers?.['x-remona-crm-secret'] || '').trim();
+  if (header) return header;
+  const auth = String(req.headers?.authorization || '');
+  return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+}
+
+function pickCrmString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return '';
+}
+
+function normalizeCrmEvent(raw: unknown): string | null {
+  const event = String(raw || '').trim().toLowerCase().replace(/[_\s-]+/g, '.');
+  if (/^(lead|contact)\.(created|captured|added)$/.test(event)) return 'lead.created';
+  if (/^(lead|contact)\.updated$/.test(event)) return 'lead.updated';
+  if (/^deal\.(created|added)$/.test(event)) return 'deal.created';
+  if (/^deal\.(updated|stage\.changed|stage\.updated|moved|closed|won|lost)$/.test(event)) return 'deal.updated';
+  return null;
+}
+
+function buildCrmDemoContext(body: any, cfg: any) {
+  const record = body?.record && typeof body.record === 'object' ? body.record : {};
+  const data = body?.data && typeof body.data === 'object' ? body.data : {};
+  const lead = (body?.lead || body?.contact || body?.person || record.lead || record.contact || data.lead || data.contact || {}) as any;
+  const deal = (body?.deal || record.deal || data.deal || {}) as any;
+  const props = {
+    ...(body?.properties && typeof body.properties === 'object' ? body.properties : {}),
+    ...(lead?.properties && typeof lead.properties === 'object' ? lead.properties : {}),
+    ...(deal?.properties && typeof deal.properties === 'object' ? deal.properties : {}),
+    ...(record?.properties && typeof record.properties === 'object' ? record.properties : {}),
+  } as Record<string, any>;
+  const email = pickCrmString(body?.email, lead?.email, deal?.email, props.email, record.email, data.email);
+  const first = pickCrmString(body?.firstname, body?.firstName, lead?.firstname, lead?.firstName, props.firstname, props.first_name, record.firstname);
+  const last = pickCrmString(body?.lastname, body?.lastName, lead?.lastname, lead?.lastName, props.lastname, props.last_name, record.lastname);
+  const name = pickCrmString(
+    body?.name,
+    body?.fullName,
+    lead?.name,
+    lead?.fullName,
+    lead?.contactName,
+    props.name,
+    props.full_name,
+    [first, last].filter(Boolean).join(' '),
+    record.name
+  );
+  const company = pickCrmString(
+    body?.company,
+    body?.companyName,
+    lead?.company,
+    lead?.companyName,
+    lead?.organization,
+    deal?.company,
+    props.company,
+    props.company_name,
+    record.company
+  );
+  const plan = pickCrmString(
+    body?.plan,
+    body?.interest,
+    lead?.plan,
+    lead?.interest,
+    deal?.plan,
+    props.plan,
+    props.plan_name,
+    props.tier,
+    props.product
+  );
+  const goal = pickCrmString(
+    body?.goal,
+    lead?.goal,
+    deal?.goal,
+    props.goal,
+    props.demo_goal,
+    props.next_step,
+    deal?.stage,
+    deal?.stageName,
+    record.goal
+  );
+  const contactId = pickCrmString(lead?.id, lead?.contactId, deal?.contactId, props.contact_id, record.contactId);
+  const leadId = pickCrmString(lead?.id, lead?.leadId, props.lead_id, record.leadId);
+  const dealId = pickCrmString(deal?.id, deal?.dealId, props.deal_id, record.dealId);
+  const externalId = pickCrmString(body?.externalId, deal?.id, lead?.id, email, props.id, record.id, name, company);
+  const amountRaw = Number(body?.amount ?? deal?.amount ?? props.amount);
+  const amount = Number.isFinite(amountRaw) && amountRaw > 0 ? Math.round(amountRaw * 100) / 100 : undefined;
+  const crm = {
+    provider: pickCrmString(body?.provider, body?.source, body?.platform, 'generic').slice(0, 40).toLowerCase(),
+    ...(contactId ? { contactId: contactId.slice(0, 200) } : {}),
+    ...(leadId ? { leadId: leadId.slice(0, 200) } : {}),
+    ...(dealId ? { dealId: dealId.slice(0, 200) } : {}),
+    ...(pickCrmString(deal?.stage, deal?.stageName, props.dealstage, props.stage)
+      ? { stage: pickCrmString(deal?.stage, deal?.stageName, props.dealstage, props.stage).slice(0, 120) }
+      : {}),
+    ...(pickCrmString(body?.owner, lead?.owner, deal?.owner, props.owner, props.hubspot_owner_id)
+      ? { owner: pickCrmString(body?.owner, lead?.owner, deal?.owner, props.owner, props.hubspot_owner_id).slice(0, 160) }
+      : {}),
+    ...(amount ? { amount } : {}),
+    ...(pickCrmString(body?.currency, deal?.currency, props.currency)
+      ? { currency: pickCrmString(body?.currency, deal?.currency, props.currency).slice(0, 12).toUpperCase() }
+      : {}),
+    ...(externalId ? { externalId: externalId.slice(0, 200) } : {}),
+  };
+  const personalization = cleanPersonalization({
+    uid: contactId || leadId || externalId || email,
+    ...(name ? { name } : {}),
+    ...(email ? { email } : {}),
+    ...(company ? { company } : {}),
+    ...(plan ? { plan } : {}),
+    ...(goal ? { goal } : {}),
+  });
+  const label = name || company || email || pickCrmString(deal?.name, deal?.title, props.dealname) || 'Lead';
+  return {
+    personalization,
+    crm,
+    label: label.slice(0, 90),
+    externalId,
+    email,
+    defaultTtlHours: cfg?.defaultTtlHours,
+  };
+}
+
+app.get('/api/crm/webhook', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const links = store
+    .listShareLinks(undefined, team.id)
+    .filter((l) => l.crm)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 25)
+    .map((link) => {
+      const flow = store.getFlow(link.demoId, team.id);
+      return flow ? { ...linkView(req, flow, link), demoName: flow.name } : null;
+    })
+    .filter(Boolean);
+  return { webhook: crmWebhookView(req, team), links };
+});
+
+app.patch('/api/crm/webhook', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const patch: Record<string, any> = {};
+  if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled);
+  if (body.autoVideo !== undefined) patch.autoVideo = Boolean(body.autoVideo);
+  if (body.defaultFlowId !== undefined) {
+    const raw = String(body.defaultFlowId || '').trim();
+    if (raw) {
+      const flow = store.getFlow(raw, team.id) || store.findFlow(raw, team.id);
+      if (!flow) return bad(reply, 'defaultFlowId does not match a demo in this workspace.');
+      patch.defaultFlowId = flow.id;
+    } else {
+      patch.defaultFlowId = '';
+    }
+  }
+  if (body.defaultTtlHours !== undefined) {
+    if (body.defaultTtlHours === null || body.defaultTtlHours === '') patch.defaultTtlHours = null;
+    else {
+      const hours = Number(body.defaultTtlHours);
+      if (!Number.isFinite(hours) || hours < 0 || hours > 43800) return bad(reply, 'defaultTtlHours must be between 0 and 43800.');
+      patch.defaultTtlHours = Math.round(hours);
+    }
+  }
+  const updated = store.updateCrmWebhook(team.id, patch);
+  if (!updated) return reply.code(400).send({ error: 'Could not save CRM webhook settings.' });
+  audit(req, 'crm.webhook_updated', `autoVideo=${Boolean(updated.config.autoVideo)} · ttl=${updated.config.defaultTtlHours ?? 168}h`);
+  return { webhook: crmWebhookView(req, updated.team) };
+});
+
+app.post('/api/crm/webhook/rotate', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const rotated = store.rotateCrmWebhookSecret(team.id);
+  if (!rotated) return reply.code(404).send({ error: 'team not found' });
+  audit(req, 'crm.webhook_secret_rotated', 'Webhook secret rotated; previous secret is now invalid.');
+  return reply.code(201).send({
+    secret: rotated.secret,
+    secretShownOnce: true,
+    webhook: crmWebhookView(req, rotated.team),
+  });
+});
+
+app.post('/api/crm/events', async (req, reply) => {
+  const team = store.findTeamByCrmSecret(crmSecretFromRequest(req));
+  if (!team) return reply.code(401).send({ error: 'Invalid CRM webhook secret.' });
+  const cfg = team.crmWebhook || {};
+  if (cfg.enabled === false) return reply.code(403).send({ error: 'CRM webhook is paused for this workspace.' });
+  const body = (req.body || {}) as any;
+  const event = normalizeCrmEvent(body.event || body.type || body.action);
+  if (!event) return bad(reply, 'Unsupported CRM event. Send lead.created, lead.updated, deal.created or deal.updated.');
+  const demoKey = pickCrmString(body.demo, body.demoId, body.demoSlug, body.flow, body.flowId, cfg.defaultFlowId);
+  const flow = demoKey
+    ? store.findFlow(demoKey, team.id)
+    : store.listFlows(false, team.id).find((f) => f.status === 'active');
+  if (!flow || flow.status === 'archived') {
+    return bad(reply, 'Choose an active demo for CRM links, or set defaultFlowId in the CRM webhook settings.');
+  }
+  const context = buildCrmDemoContext(body, cfg);
+  if (!context.personalization || !context.externalId) {
+    return bad(reply, 'CRM event needs at least a lead email, name or company so the demo can be personalized.');
+  }
+  const ttlRaw = body.ttlHours !== undefined ? body.ttlHours : (cfg.defaultTtlHours !== undefined ? cfg.defaultTtlHours : 168);
+  const ttlHours = Number(ttlRaw);
+  if (!Number.isFinite(ttlHours) || ttlHours < 0 || ttlHours > 43800) {
+    return bad(reply, 'ttlHours must be between 0 and 43800.');
+  }
+  const expiresAt = ttlHours > 0 ? new Date(Date.now() + ttlHours * 3_600_000).toISOString() : undefined;
+  const crm = { ...context.crm, event };
+  const name = `CRM · ${context.label}`.slice(0, 120);
+  const existing = store.findCrmShareLink(flow.id, team.id, crm.provider, context.externalId);
+  const videoRequested = body.video === true || body.video === 'true' || (body.video === undefined && Boolean(cfg.autoVideo));
+  let videoJob: VideoJob | undefined;
+  let videoError = '';
+  if (videoRequested) {
+    try {
+      const previous = existing?.videoJobId ? getVideoJob(existing.videoJobId) : undefined;
+      if (previous && previous.status !== 'failed') videoJob = previous;
+      else {
+        videoJob = startVideoExport(flow.id, {
+          personalization: context.personalization,
+          language: pickCrmString(body.language, flow.videoLanguage, flow.language) || undefined,
+          template: pickCrmString(body.template) || undefined,
+        });
+      }
+    } catch (err) {
+      videoError = (err as Error).message || String(err);
+    }
+  }
+  let link = existing && !existing.removedAt
+    ? store.updateShareLink(
+        existing.id,
+        {
+          name,
+          personalization: context.personalization,
+          crm,
+          expiresAt: expiresAt || null,
+          signed: true,
+          ...(videoJob ? { videoJobId: videoJob.id } : {}),
+        },
+        team.id
+      )
+    : undefined;
+  const created = !link;
+  if (!link) {
+    link = store.createShareLink(flow.id, name, team.id, {
+      expiresAt,
+      signed: true,
+      personalization: context.personalization,
+      crm,
+      ...(videoJob ? { videoJobId: videoJob.id } : {}),
+      codeLength: 14,
+    });
+  }
+  store.touchCrmWebhook(team.id);
+  store.addAudit(team.id, undefined, 'crm.link_created', `${flow.name}: ${link.name} (${event})`);
+  const view = linkView(req, flow, link);
+  return reply.code(created ? 201 : 200).send({
+    ok: true,
+    event,
+    link: view,
+    url: view.url,
+    ...(videoJob ? { video: signJob(videoJob) } : {}),
+    ...(videoError ? { videoError } : {}),
+  });
+});
+
 app.get('/api/oauth/tokens', async (req, reply) => {
   if (!requireStaff(req, reply)) return;
   const team = activeTeamFor(req);
@@ -6779,7 +7038,8 @@ app.get('/api/d/:key', async (req, reply) => {
   const flow = store.findFlow((req.params as any).key);
   if (!flow || flow.status === 'archived') return reply.code(404).send({ error: 'demo not found' });
   const q = (req.query || {}) as any;
-  const personalization = cleanPersonalization({
+  const stored = linkPersonalizationFor(flow, q);
+  const fromQuery = cleanPersonalization({
     uid: q.uid,
     name: q.name,
     email: q.email,
@@ -6787,6 +7047,7 @@ app.get('/api/d/:key', async (req, reply) => {
     plan: q.plan || q.p_plan || q.pricing,
     goal: q.goal || q.brief || q.p_goal,
   });
+  const personalization = cleanPersonalization({ ...(stored || {}), ...(fromQuery || {}) });
   return { flow: publicFlow(flow, undefined, personalization) };
 });
 
@@ -6811,7 +7072,10 @@ app.post('/api/d/:key/sessions', async (req, reply) => {
     if (problem) return reply.code(problem.status).send({ error: problem.error });
   }
   const linkCode = linkRecord && linkRecord.demoId === flow.id ? linkRecord.code : undefined;
-  const personalization = personalizationFromParts(body.visitor, source, body.personalization || body);
+  const requestedPersonalization = personalizationFromParts(body.visitor, source, body.personalization || body);
+  const personalization = linkRecord && linkRecord.demoId === flow.id
+    ? cleanPersonalization({ ...(linkRecord.personalization || {}), ...(requestedPersonalization || {}) })
+    : requestedPersonalization;
   const session = store.createSession(flow.id, {
     visitor: body.visitor,
     source,

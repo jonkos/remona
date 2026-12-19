@@ -3176,6 +3176,64 @@ a { color: var(--accent); }
 .dash-progress > div.warn { background: #d97706; }
 .dash-progress > div.over { background: #dc2626; }
 
+
+/* ---------- CRM-triggered links ---------- */
+.dash-inline-panel .dash-link-row.share-link-create {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.share-links-table {
+  table-layout: fixed;
+  width: 100%;
+}
+.share-links-table th:nth-child(1) { width: 22%; }
+.share-links-table th:nth-child(2) { width: 19%; }
+.share-links-table th:nth-child(3) { width: 27%; }
+.share-links-table th:nth-child(4) { width: 17%; }
+.share-links-table th:nth-child(5) { width: 15%; }
+.share-links-table td { vertical-align: top; }
+.share-link-url {
+  display: block;
+  white-space: normal;
+  word-break: break-all;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+.share-link-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.share-link-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.crm-check {
+  align-items: flex-start;
+}
+.crm-check input {
+  margin-top: 2px;
+}
+@media (max-width: 700px) {
+  .dash-inline-panel .dash-link-row.share-link-create {
+    grid-template-columns: 1fr;
+  }
+}
+
+.share-link-access {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: flex-start;
+}
 /* Help center / generated docs */
 .help-doc-form { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 10px; margin: 10px 0; }
 .help-doc-form .dash-field { margin: 0; }
