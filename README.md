@@ -1,10 +1,18 @@
 # Remona
 
 [![CI](https://github.com/jonkos/remona/actions/workflows/ci.yml/badge.svg)](https://github.com/jonkos/remona/actions/workflows/ci.yml)
+[![Website](https://img.shields.io/badge/website-getremona.com-111827)](https://getremona.com)
+[![Live demo](https://img.shields.io/badge/live%20demo-acme--demo-7c3aed)](https://app.getremona.com/d/acme-demo)
+[![License: AGPL-3.0-or-later](https://img.shields.io/badge/license-AGPL--3.0--or--later-blue)](LICENSE)
+[![SDK & embed: MIT](https://img.shields.io/badge/SDK%20%26%20embed-MIT-green)](sdk/LICENSE)
 
-**Open-source AI demo engineer** — a self-hosted, bring-your-own-model alternative to [Cedric / Supercedric](https://supercedric.com). A live agent that demos your product for a visitor: it drives a real browser, shares the screen, talks through the flow, answers questions, and captures the transcript and lead.
+**Remona is the open-source AI demo engineer: every prospect gets a live, voiced demo of your product — and your team gets the transcript, lead and next step.**
 
-This is a functional clone of Cedric's public product model built from its public site and docs (see [docs/CEDRIC-PARITY.md](docs/CEDRIC-PARITY.md) for the feature matrix and remaining gaps).
+It opens your real product in a browser, walks the visitor through the workflow, answers questions from your approved docs, captures the lead and routes the handoff to your CRM. Run it **Live** (real product in a sandbox account) or **Mapped** (recorded screens); self-host with your own model and voices, or use the hosted product at **[getremona.com](https://getremona.com)**.
+
+**Try it now:** [Live Acme demo](https://app.getremona.com/d/acme-demo) · [Website](https://getremona.com) · [Docs](https://getremona.com/docs) · [Pricing](https://getremona.com/pricing) · [Request a demo](https://getremona.com/claim) · [Self-host](#quick-start)
+
+A functional alternative to [Cedric / Supercedric](https://supercedric.com) built from its public product model; see [docs/CEDRIC-PARITY.md](docs/CEDRIC-PARITY.md) for the feature matrix and remaining gaps.
 
 ## What works today
 
@@ -139,7 +147,9 @@ LLM_MODEL_PATH=~/projekti/llama.cpp/models/Qwen2.5-3B-Instruct-Q4_K_M.gguf scrip
 `scripts/local-ai.sh` is the **one-command local stack**: it starts `llama-server` on `127.0.0.1:8093` if not running, starts `whisper-server` on `127.0.0.1:8087` if not running, runs `scripts/setup-tts.sh` when local Kokoro/Piper voices are missing, then starts Remona (which serves Kokoro/Piper TTS itself and discovers ZipVoice/RVC when installed). `LLM_MODEL_PATH` defaults to that Qwen2.5-3B Q4_K_M file; 1.5B is faster on CPU, 7B is slower. Whisper paths are configurable with `WHISPER_BIN`, `WHISPER_MODEL`, `WHISPER_PORT`; set `REMONA_STACK_AUTO_SETUP_TTS=off` to skip automatic TTS setup. The same server works with any OpenAI-compatible cloud endpoint by setting `LLM_BASE_URL`, `LLM_API_KEY` and `LLM_MODEL`.
 ## Website
 
-The public site lives in the same Vite app and is served from `/`, with a Supercedric-style information architecture (product, pre-sales, post-sales, getting started, use cases, industries, docs and pricing):
+The public marketing site is live at **[getremona.com](https://getremona.com)**, and the hosted Remona app is at **[app.getremona.com](https://app.getremona.com)**. The site covers the product, use cases, pricing, docs and demo requests — start with [getremona.com](https://getremona.com), read the [docs](https://getremona.com/docs), try the [live Acme demo](https://app.getremona.com/d/acme-demo) or [request a demo](https://getremona.com/claim).
+
+The self-contained site source in `web/src/site` also remains in this Vite app and is served from `/` for local/offline use, with a Supercedric-style information architecture (product, pre-sales, post-sales, getting started, use cases, industries, docs and pricing):
 
 - `/` — home: live-agent hero, the problem, how a session works, product knowledge and CRM handoff, where Remona runs, real showcase, session features, Live vs Mapped, pricing, FAQ and why we built it
 - `/pre-sales` — live demo before the first call: problem, what changes, how it works and sales FAQs
@@ -403,12 +413,22 @@ pnpm test
 ## Current limitations / next phase
 
 - **Storage scaling limits** — with `DATABASE_URL`, `opendemo_state` is the shared state row with revision polling (last-write-wins, not distributed locking; normalized `remona_*` tables are still a read-model mirror). Media is local with an optional S3/R2 mirror + read-through for images/recordings/videos/captions; TTS audio/voice files remain local and there is no tracing yet. Video/highlight renders use a durable bounded in-process queue; browser sessions/TTS/recordings still run in the Node process.
-- **Meeting bot limits** — scheduled browser auto-join is implemented (fills display name, clicks join, stays) with optional chat posting, TTS microphone greeting and screen-share request; it still does not listen/transcribe meeting audio, media/control selectors are platform-dependent, and waiting rooms or SSO-gated meetings may require host admission/credentials.
+- **Meeting bot limits** — scheduled browser auto-join is implemented (fills display name, clicks join, stays) with optional chat posting, TTS microphone greeting, screen-share request and opt-in WebRTC audio capture → Whisper/cloud STT transcript, summary and handoff delivery; meeting audio capture depends on the platform exposing remote WebRTC tracks, media/control selectors are platform-dependent, and waiting rooms or SSO-gated meetings may require host admission/credentials.
 - **Connectors** — knowledge connectors (GitHub/Notion/Zendesk/Confluence/GitBook) and CRM connectors (HubSpot/Pipedrive/Salesforce/Intercom/monday.com) work; installable Slack/Teams apps and provider OAuth browser flows are not built.
 - **Auth** — password accounts, invites, password reset, multi-workspace roles, trusted reverse-proxy SSO header hook and OIDC login with `google`/`microsoft` presets (plus any generic OIDC provider) are implemented; email one-time-code sign-in is not.
 - **Voice** — local Kokoro/Piper/ZipVoice/RVC works without keys; there is no built-in ElevenLabs-class cloud provider.
 - **One Chromium per active live session** — bound concurrency by host memory; sandbox `preload` is not a persistent warm pool.
 - **Testing** — `pnpm test` (unit + integration), `pnpm test:e2e`, `pnpm test:postgres`; `docs/CEDRIC-PARITY.md` keeps the detailed gap audit.
+
+## Try Remona
+
+- **Website & product tour:** [getremona.com](https://getremona.com)
+- **Live demo:** [app.getremona.com/d/acme-demo](https://app.getremona.com/d/acme-demo)
+- **Docs:** [getremona.com/docs](https://getremona.com/docs)
+- **Hosted dashboard:** [app.getremona.com/admin](https://app.getremona.com/admin)
+- **Your own product demo:** [request a demo](https://getremona.com/claim) or [self-host](#quick-start) in minutes.
+
+If Remona saves you time, a star on GitHub helps other teams find it — and the hosted product at [getremona.com](https://getremona.com) is the easiest way to see the full experience.
 
 ## License
 
