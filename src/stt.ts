@@ -1,13 +1,16 @@
 import { config } from './config.js';
-import type { ByoCredential } from './byo.js';
+import { byoProviderOf, type ByoCredential } from './byo.js';
 
 let probeCache: { at: number; available: boolean } | null = null;
 
 export type CloudSttProvider = 'openai';
 
 function cloudSttProvider(credential?: ByoCredential): CloudSttProvider | null {
-  // A visitor-supplied key opts this session into OpenAI-compatible STT without server spend.
-  if (credential?.apiKey && !config.offline) return 'openai';
+  // A visitor-supplied OpenAI key opts this session into cloud STT without server spend.
+  // DeepSeek has no transcription API, so local Whisper/browser speech remains in charge.
+  if (credential?.apiKey && !config.offline) {
+    return byoProviderOf(credential) === 'openai' ? 'openai' : null;
+  }
   const mode = String(config.sttCloudProvider || 'auto').toLowerCase();
   if (mode === 'off' || mode === 'local') return null;
   if (mode === 'openai') return config.openaiSttApiKey ? 'openai' : null;

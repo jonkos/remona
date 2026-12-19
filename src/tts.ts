@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { config } from './config.js';
 import { getVoiceProfile } from './store.js';
-import type { ByoCredential } from './byo.js';
+import { byoProviderOf, type ByoCredential } from './byo.js';
 import { getObject, mirrorFileToS3, objectStorageConfigured } from './object-storage.js';
 import type { Pronunciation, VoiceProfile } from './types.js';
 
@@ -60,8 +60,11 @@ function ttsDisabled(): boolean {
 export type CloudTtsProvider = 'elevenlabs' | 'openai';
 
 export function cloudTtsProvider(credential?: ByoCredential): CloudTtsProvider | null {
-  // A visitor-supplied key opts this session into OpenAI TTS even when the server has no TTS configured.
-  if (credential?.apiKey && !config.offline) return 'openai';
+  // A visitor-supplied OpenAI key opts this session into cloud TTS even when the server has no TTS configured.
+  // DeepSeek has no TTS API, so that provider stays on local/browser voice.
+  if (credential?.apiKey && !config.offline) {
+    return byoProviderOf(credential) === 'openai' ? 'openai' : null;
+  }
   if (ttsDisabled()) return null;
   const explicit = config.tts.cloudProvider;
   if (explicit === 'local' || explicit === 'off' || explicit === 'none' || explicit === '0') return null;
@@ -760,7 +763,7 @@ async function synthesizeRemote(
       text,
       language,
       voiceProfileId,
-      ...(credential?.apiKey ? { byoKey: credential.apiKey } : {}),
+      ...(credential?.apiKey ? { byoKey: credential.apiKey, byoProvider: byoProviderOf(credential) } : {}),
     }),
     signal: AbortSignal.timeout(180_000),
   });

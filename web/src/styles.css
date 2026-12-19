@@ -449,9 +449,27 @@ select {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
 }
-.od-byo-row input:focus {
+.od-byo-row input:focus,
+.od-byo-row select:focus {
   border-color: rgba(245, 158, 11, 0.7);
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.14);
+}
+.od-byo-provider {
+  margin-bottom: 10px;
+}
+.od-byo-row select {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--od-line);
+  color: var(--od-text);
+  border-radius: 12px;
+  padding: 10px 12px;
+  outline: none;
+  font-size: 12px;
+}
+.od-byo-row select option {
+  background: #111827;
+  color: #f9fafb;
 }
 .od-byo-row p {
   margin: 6px 2px 0;

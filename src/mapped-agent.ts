@@ -435,7 +435,9 @@ export class MappedAgent {
 
   /** Set or clear the visitor's per-session provider key; it stays in memory only. */
   setByoCredential(credential?: ByoCredential) {
-    this.byoCredential = credential?.apiKey ? { apiKey: credential.apiKey } : undefined;
+    this.byoCredential = credential?.apiKey
+      ? { apiKey: credential.apiKey, ...(credential.provider ? { provider: credential.provider } : {}) }
+      : undefined;
   }
 
   async close() {

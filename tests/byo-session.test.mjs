@@ -95,21 +95,29 @@ test('BYO is disabled in offline appliance mode and can be disabled by env', () 
     JSON.parse(
       spawnSync(
         process.execPath,
-        ['--input-type=module', '-e', "const { config } = await import('./dist/config.js'); console.log(JSON.stringify({ offline: config.offline, byoEnabled: config.byoEnabled }));"],
+        ['--input-type=module', '-e', "const { config } = await import('./dist/config.js'); console.log(JSON.stringify({ offline: config.offline, byoEnabled: config.byoEnabled, byoDefaultProvider: config.byoDefaultProvider }));"],
         { cwd: root, env: { ...process.env, ...env }, encoding: 'utf8' }
       ).stdout.trim()
     );
   assert.deepEqual(readConfig({ REMONA_OFFLINE: 'on', REMONA_BYO_ENABLED: 'on' }), {
     offline: true,
     byoEnabled: false,
+    byoDefaultProvider: 'openai',
   });
   assert.deepEqual(readConfig({ REMONA_OFFLINE: '', REMONA_BYO_ENABLED: 'off' }), {
     offline: false,
     byoEnabled: false,
+    byoDefaultProvider: 'openai',
   });
   assert.deepEqual(readConfig({ REMONA_OFFLINE: '', REMONA_BYO_ENABLED: 'on' }), {
     offline: false,
     byoEnabled: true,
+    byoDefaultProvider: 'openai',
+  });
+  assert.deepEqual(readConfig({ REMONA_OFFLINE: '', REMONA_BYO_ENABLED: 'on', REMONA_BYO_DEFAULT_PROVIDER: 'deepseek' }), {
+    offline: false,
+    byoEnabled: true,
+    byoDefaultProvider: 'deepseek',
   });
 });
 
@@ -187,6 +195,8 @@ test('BYO per-session key: scripted zero-spend path and opt-in LLM/TTS/STT key p
       LLM_BASE_URL: mockBase,
       LLM_API_KEY: '',
       LLM_MODEL: 'byo-mock',
+      DEEPSEEK_BASE_URL: mockBase,
+      DEEPSEEK_MODEL: 'deepseek-mock',
       TTS_ENABLED: 'off',
       TTS_CLOUD_PROVIDER: 'auto',
       OPENAI_TTS_API_KEY: '',
@@ -210,7 +220,16 @@ test('BYO per-session key: scripted zero-spend path and opt-in LLM/TTS/STT key p
     assert.equal(health.llmConfigured, false);
     assert.equal(health.tts.enabled, false);
     assert.equal(health.stt.enabled, false);
-    assert.deepEqual(health.byo, { enabled: true, provider: 'openai', llm: true, tts: true, stt: true });
+    assert.equal(health.byo.enabled, true);
+    assert.equal(health.byo.defaultProvider, 'openai');
+    assert.equal(health.byo.provider, 'openai');
+    assert.deepEqual(
+      health.byo.providers.map(({ id, llm, tts, stt }) => ({ id, llm, tts, stt })),
+      [
+        { id: 'openai', llm: true, tts: true, stt: true },
+        { id: 'deepseek', llm: true, tts: false, stt: false },
+      ]
+    );
 
     const audio = Buffer.alloc(200, 1).toString('base64');
     const sttNoKey = await fetch(`${base}/api/stt`, {
@@ -289,6 +308,53 @@ test('BYO per-session key: scripted zero-spend path and opt-in LLM/TTS/STT key p
       assert.equal(JSON.parse(llmCall.body).model, 'byo-mock');
     } finally {
       conn.ws.close();
+    }
+
+    // DeepSeek BYO: LLM goes to the DeepSeek endpoint/model, while TTS/STT stay off.
+    calls.length = 0;
+    const deepseekKey = 'sk-ds-test-1234567890';
+    const dsSession = await (await fetch(`${base}/api/flows/acme-demo/sessions`, { method: 'POST' })).json();
+    const connDs = await connectWs(`ws://127.0.0.1:${port}${dsSession.wsUrl}`);
+    try {
+      await waitFor(
+        () => connDs.messages.some((m) => m.type === 'state' && m.status === 'ready'),
+        25000,
+        'deepseek agent ready'
+      );
+      connDs.ws.send(JSON.stringify({ type: 'start', language: 'en', byoKey: deepseekKey, byoProvider: 'deepseek' }));
+      await waitFor(
+        () => connDs.messages.some((m) => m.type === 'assistant_message' && /BYO live answer/.test(m.text)),
+        30000,
+        'BYO DeepSeek answer'
+      );
+      const dsCall = calls.find((c) => c.path === '/v1/chat/completions');
+      assert.equal(dsCall?.auth, `Bearer ${deepseekKey}`, 'DeepSeek LLM call must use the visitor key');
+      assert.equal(JSON.parse(dsCall.body).model, 'deepseek-mock', 'DeepSeek provider must use the DeepSeek model');
+      assert.equal(
+        calls.filter((c) => c.path === '/v1/audio/speech' || c.path === '/v1/audio/transcriptions').length,
+        0,
+        'DeepSeek session must not call OpenAI TTS/STT'
+      );
+      const ttsDs = await fetch(`${base}/api/tts`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ text: 'deepseek has no tts', language: 'en', byoKey: deepseekKey, byoProvider: 'deepseek' }),
+      });
+      assert.equal(ttsDs.status, 404);
+      const audio = Buffer.alloc(200, 1).toString('base64');
+      const sttDs = await fetch(`${base}/api/stt`, {
+        method: 'POST',
+        headers: jsonHeaders,
+        body: JSON.stringify({ audio, mime: 'audio/webm', byoKey: deepseekKey, byoProvider: 'deepseek' }),
+      });
+      assert.equal(sttDs.status, 503);
+      assert.equal(
+        calls.filter((c) => c.path === '/v1/audio/speech' || c.path === '/v1/audio/transcriptions').length,
+        0,
+        'DeepSeek key must never be sent to OpenAI audio endpoints'
+      );
+    } finally {
+      connDs.ws.close();
     }
 
     // Scripted path with no key must not touch LLM, TTS or STT providers.

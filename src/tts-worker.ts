@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { config } from './config.js';
-import { normalizeByoApiKey } from './byo.js';
+import { normalizeByoApiKey, normalizeByoProvider, byoProviderOf } from './byo.js';
 import * as store from './store.js';
 import { synthesizeLocal, ttsInfo } from './tts.js';
 
@@ -29,17 +29,21 @@ const server = http.createServer(async (req, res) => {
         language?: string;
         voiceProfileId?: string;
         byoKey?: unknown;
+        byoProvider?: unknown;
       };
       const text = String(input.text || '');
       if (!text.trim()) return json(res, 400, { error: 'text is required' });
       const byo = config.byoEnabled ? normalizeByoApiKey(input.byoKey) : {};
       if (byo.error) return json(res, 400, { error: byo.error });
+      const byoProvider = normalizeByoProvider(input.byoProvider, config.byoDefaultProvider);
+      if (byoProvider.error) return json(res, 400, { error: byoProvider.error });
       if (store.postgresEnabled()) await store.refreshStoreFromPostgres().catch(() => undefined);
+      const credential = byo.key ? { apiKey: byo.key, provider: byoProvider.provider } : undefined;
       const audio = await synthesizeLocal(
         text,
         String(input.language || 'en'),
         input.voiceProfileId ? String(input.voiceProfileId) : undefined,
-        byo.key ? { apiKey: byo.key } : undefined
+        credential && byoProviderOf(credential) === 'openai' ? credential : undefined
       );
       return json(res, 200, audio);
     }

@@ -38,6 +38,16 @@ type PublicFlow = {
 
 type ChatMsg = { role: 'user' | 'assistant'; text: string };
 
+type ByoProvider = 'openai' | 'deepseek';
+type ByoProviderInfo = {
+  id: ByoProvider;
+  label: string;
+  llm?: boolean;
+  tts?: boolean;
+  stt?: boolean;
+  note?: string;
+};
+
 type AgentStatus = 'starting' | 'ready' | 'thinking' | 'paused' | 'ended' | 'error';
 
 function BrandMark({ branding }: { branding?: PublicFlow['branding'] }) {
@@ -200,6 +210,8 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const [handoffBookingUrl, setHandoffBookingUrl] = React.useState('');
   const [language, setLanguage] = React.useState('en');
   const [byoKey, setByoKey] = React.useState('');
+  const [byoProvider, setByoProvider] = React.useState<ByoProvider>('openai');
+  const [byoProviders, setByoProviders] = React.useState<ByoProviderInfo[]>([]);
   const [byoEnabled, setByoEnabled] = React.useState(false);
   const [email, setEmail] = React.useState(urlCtx.visitor.email || '');
   const [emailError, setEmailError] = React.useState('');
@@ -279,6 +291,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const lastPartialTextRef = React.useRef('');
   const sessionIdRef = React.useRef('');
   const byoKeyRef = React.useRef('');
+  const byoProviderRef = React.useRef<ByoProvider>('openai');
   const visitorRef = React.useRef(urlCtx.visitor);
   const languageRef = React.useRef('en');
   const mutedRef = React.useRef(false);
@@ -304,6 +317,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
   React.useEffect(() => {
     byoKeyRef.current = byoKey;
   }, [byoKey]);
+  React.useEffect(() => {
+    byoProviderRef.current = byoProvider;
+  }, [byoProvider]);
   React.useEffect(() => {
     if (phase === 'done') {
       byoKeyRef.current = '';
@@ -589,7 +605,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
                 text,
                 language: languageRef.current,
                 flow: flowKey,
-                ...(byoKeyRef.current.trim() ? { byoKey: byoKeyRef.current.trim() } : {}),
+                ...(byoKeyRef.current.trim()
+                  ? { byoKey: byoKeyRef.current.trim(), byoProvider: byoProviderRef.current }
+                  : {}),
               }),
             });
             if (!res.ok) throw new Error(`TTS ${res.status}`);
@@ -632,6 +650,17 @@ export function Widget({ flowKey }: { flowKey: string }) {
         sttInfoRef.current = stt;
         setSttEnabled(Boolean(stt?.enabled));
         setByoEnabled(Boolean(h?.byo?.enabled));
+        const providers: ByoProviderInfo[] = Array.isArray(h?.byo?.providers)
+          ? h.byo.providers.filter((p: any) => p && (p.id === 'openai' || p.id === 'deepseek'))
+          : [];
+        setByoProviders(providers);
+        const defaultProvider: ByoProvider =
+          providers.find((p) => p.id === h?.byo?.defaultProvider)?.id ||
+          providers.find((p) => p.id === h?.byo?.provider)?.id ||
+          providers[0]?.id ||
+          'openai';
+        setByoProvider(defaultProvider);
+        byoProviderRef.current = defaultProvider;
       })
       .catch(() => {
         /* keep browser voice */
@@ -830,7 +859,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
           mime: blob.type || 'audio/webm',
           language: languageRef.current,
           flow: flowKey,
-          ...(byoKeyRef.current.trim() ? { byoKey: byoKeyRef.current.trim() } : {}),
+          ...(byoKeyRef.current.trim()
+            ? { byoKey: byoKeyRef.current.trim(), byoProvider: byoProviderRef.current }
+            : {}),
         }),
       });
       if (!res.ok) return;
@@ -862,7 +893,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
           mime: blob.type || 'audio/webm',
           language: languageRef.current,
           flow: flowKey,
-          ...(byoKeyRef.current.trim() ? { byoKey: byoKeyRef.current.trim() } : {}),
+          ...(byoKeyRef.current.trim()
+            ? { byoKey: byoKeyRef.current.trim(), byoProvider: byoProviderRef.current }
+            : {}),
         }),
       });
       const data = await res.json();
@@ -1076,8 +1109,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
     if (phaseRef.current !== 'call' || pausedRef.current) return;
     if (micActiveRef.current || recRef.current) return;
     ensureAudioContext();
+    const providerInfo = byoProviders.find((p) => p.id === byoProvider);
     if (
-      (sttInfoRef.current?.enabled || Boolean(byoEnabled && byoKey.trim())) &&
+      (sttInfoRef.current?.enabled || Boolean(byoEnabled && byoKey.trim() && providerInfo?.stt)) &&
       navigator.mediaDevices?.getUserMedia &&
       typeof (window as any).MediaRecorder !== 'undefined'
     ) {
@@ -1239,11 +1273,14 @@ export function Widget({ flowKey }: { flowKey: string }) {
     }
     setEmailError('');
     const trimmedByoKey = byoKey.trim();
+    const providerLabel =
+      byoProviders.find((p) => p.id === byoProvider)?.label ||
+      (byoProvider === 'deepseek' ? 'DeepSeek' : 'OpenAI');
     if (
       trimmedByoKey &&
       (!byoEnabled || trimmedByoKey.length < 8 || trimmedByoKey.length > 512 || /\s/.test(trimmedByoKey))
     ) {
-      setErrorMsg('Enter a valid OpenAI API key, or leave it empty for the scripted demo.');
+      setErrorMsg(`Enter a valid ${providerLabel} API key, or leave it empty for the scripted demo.`);
       return;
     }
     if (f.consent?.required && sessionIdRef.current) {
@@ -1291,7 +1328,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         visitor: visitorRef.current,
         language: languageRef.current,
         ...(branch ? { branch } : {}),
-        ...(trimmedByoKey ? { byoKey: trimmedByoKey } : {}),
+        ...(trimmedByoKey ? { byoKey: trimmedByoKey, byoProvider } : {}),
       })
     );
     if (withMic) void startMic();
@@ -1550,7 +1587,13 @@ export function Widget({ flowKey }: { flowKey: string }) {
   }
 
   const agentReady = wsReady && agentStatus === 'ready';
-  const sttAvailableNow = sttEnabled || Boolean(byoEnabled && byoKey.trim());
+  const activeByoProvider = byoProviders.find((p) => p.id === byoProvider);
+  const activeByoLabel = activeByoProvider?.label || (byoProvider === 'deepseek' ? 'DeepSeek' : 'OpenAI');
+  const activeByoNote =
+    activeByoProvider?.note ||
+    'Held in memory only for this session; never saved or logged. Leave empty to use the zero-cost scripted demo.';
+  const sttAvailableNow =
+    sttEnabled || Boolean(byoEnabled && byoKey.trim() && activeByoProvider?.stt);
   const primaryCtaHref = flow?.ctaUrl || flow?.bookingUrl || '';
   const primaryCtaLabel = flow?.ctaLabel || (primaryCtaHref ? 'Book a time' : '');
   const statusLabel = paused
@@ -1669,8 +1712,31 @@ export function Widget({ flowKey }: { flowKey: string }) {
             )}
             {byoEnabled && (
               <div className="od-byo-row">
+                {byoProviders.length > 1 && (
+                  <div className="od-byo-provider">
+                    <label htmlFor="od-byo-provider">API provider</label>
+                    <select
+                      id="od-byo-provider"
+                      value={byoProvider}
+                      onChange={(e) => {
+                        const next: ByoProvider = e.target.value === 'deepseek' ? 'deepseek' : 'openai';
+                        setByoProvider(next);
+                        byoProviderRef.current = next;
+                        setByoKey('');
+                        byoKeyRef.current = '';
+                        if (errorMsg && /API key/i.test(errorMsg)) setErrorMsg('');
+                      }}
+                    >
+                      {byoProviders.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.label} — {p.tts && p.stt ? 'LLM + cloud voice' : 'LLM + browser voice'}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <label htmlFor="od-byo-key">
-                  Bring your own OpenAI API key <span>(optional, this session only)</span>
+                  Bring your own {activeByoLabel} API key <span>(optional, this session only)</span>
                 </label>
                 <input
                   id="od-byo-key"
@@ -1686,8 +1752,8 @@ export function Widget({ flowKey }: { flowKey: string }) {
                   }}
                 />
                 <p>
-                  Held in memory only for this session; never saved or logged. Leave empty to use the zero-cost
-                  scripted demo.
+                  {activeByoNote} Held in memory only for this session; never saved or logged. Leave empty to use
+                  the zero-cost scripted demo.
                 </p>
               </div>
             )}

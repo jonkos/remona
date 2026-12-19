@@ -119,7 +119,7 @@ Open:
 
 Without `LLM_API_KEY`, flows run in scripted mode: the agent plays the step list, tracks the screens, answers visitor questions from a simple knowledge retrieval fallback, and says when something is not in the documentation. Add a key for open-ended Q&A and autonomous navigation:
 
-The public demo stays zero-spend by default. A visitor can optionally paste their own OpenAI API key in the lobby to enable live LLM, OpenAI TTS and OpenAI STT for that browser session only. The key is sent with that session's requests, kept in memory, never written to `db.json`, session data or logs, and discarded when the session ends. Leave it empty for scripted mode. Set `REMONA_BYO_ENABLED=off` (or run with `REMONA_OFFLINE=on`) to disable the option; see `docs/BYO-SESSION.md`.
+The public demo stays zero-spend by default. A visitor can optionally paste their own provider key in the lobby: **DeepSeek** (live LLM answers; voice and microphone stay browser-based) or **OpenAI** (live LLM, OpenAI TTS and OpenAI STT) for that browser session only. The key is sent with that session's requests, kept in memory, never written to `db.json`, session data or logs, and discarded when the session ends. Leave it empty for scripted mode. Set `REMONA_BYO_DEFAULT_PROVIDER=deepseek|openai` to pick the default lobby provider, or `REMONA_BYO_ENABLED=off` (or `REMONA_OFFLINE=on`) to disable the option; see `docs/BYO-SESSION.md`.
 
 LLM responses are cached in-process for 5 minutes by model + exact message list (`LLM_CACHE=off` disables it, max 200 entries), so repeated translations, finding suggestions and generation calls hit the same answer immediately. `chat` retries once on 429/5xx/network errors; streaming falls back to the non-streaming endpoint if SSE fails before content.
 
@@ -331,6 +331,9 @@ Legacy `OPENDEMO_API_KEY`, `OPENDEMO_AUTH` and `OPENDEMO_ALLOW_SIGNUP` are still
 | `LLM_API_KEY` | _(empty)_ | Cloud API key; empty = scripted + retrieval mode (or key-free localhost llama.cpp) |
 | `LLM_MODEL` | `gpt-4o-mini` | Model name or served llama.cpp alias |
 | `REMONA_BYO_ENABLED` | `on` | Allow an optional per-session visitor API key for LLM/TTS/STT (memory only, never persisted; automatically off with `REMONA_OFFLINE`) |
+| `REMONA_BYO_DEFAULT_PROVIDER` | `openai` | Default BYO provider in the demo lobby: `openai` or `deepseek` |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | DeepSeek OpenAI-compatible chat endpoint for BYO DeepSeek keys |
+| `DEEPSEEK_MODEL` | `deepseek-flash` | DeepSeek model used for BYO DeepSeek keys |
 | `LLM_CACHE` | `on` | In-process 5-minute LLM response cache (`off` disables) |
 | `WHISPER_URL` | `http://127.0.0.1:8087` | Local whisper.cpp server for `/api/stt`; fallback to browser speech when unreachable |
 | `STT_HOTWORDS` | _(empty)_ | Comma/newline-separated global Whisper initial-prompt terms (per-demo `stt_hotwords` wins) |

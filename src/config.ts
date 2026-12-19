@@ -45,6 +45,10 @@ export const config = {
   byoEnabled:
     !offline &&
     !['0', 'false', 'off', 'no'].includes(String(process.env.REMONA_BYO_ENABLED || 'on').toLowerCase()),
+  /** Provider selected by default in the public lobby (openai or deepseek). */
+  byoDefaultProvider: String(process.env.REMONA_BYO_DEFAULT_PROVIDER || 'openai').trim().toLowerCase() === 'deepseek'
+    ? ('deepseek' as const)
+    : ('openai' as const),
   port: Number(process.env.PORT || 8787),
   /** Canonical public site URL (for /showcase fallbacks and links when this app hosts only the product). */
   websiteUrl,
@@ -91,6 +95,11 @@ export const config = {
     apiKey: offline ? '' : process.env.LLM_API_KEY || '',
     model: process.env.LLM_MODEL || 'gpt-4o-mini',
     jsonMode: ['1', 'true', 'on', 'yes'].includes(String(process.env.LLM_JSON_MODE || '').toLowerCase()),
+  },
+  /** Optional BYO DeepSeek provider (OpenAI-compatible chat completions; no TTS/STT). */
+  deepseek: {
+    baseUrl: offline ? '' : (process.env.DEEPSEEK_BASE_URL || 'https://api.deepseek.com').replace(/\/$/, ''),
+    model: process.env.DEEPSEEK_MODEL || 'deepseek-flash',
   },
   leadWebhookUrl: offline ? '' : process.env.LEAD_WEBHOOK_URL || '',
   changeWebhookUrl: offline ? '' : process.env.CHANGE_WEBHOOK_URL || '',

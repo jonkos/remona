@@ -8,7 +8,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
-import { normalizeByoApiKey, type ByoCredential } from './byo.js';
+import { BYO_PROVIDERS, normalizeByoApiKey, normalizeByoProvider, type ByoCredential } from './byo.js';
 import { alertStats, notifyErrorAlert } from './alerts.js';
 import { hashPassword, parseCookies, passwordProblem, verifyPassword } from './auth.js';
 import { createCheckoutSession, createPortalSession, getStripeSubscriptionItem, listStripeInvoices, reportStripeMeterEvent, reportStripeTokenMeterEvent, stripeConfigured, stripeMeteringConfigured, stripeSeatSyncConfigured, stripeTokenMeteringConfigured, updateStripeSubscriptionSeats, verifyStripeSignature } from './billing.js';
@@ -1626,14 +1626,16 @@ function bad(reply: any, message: string) {
 }
 
 /** Normalize an optional visitor-supplied provider key. It is never stored or echoed. */
-function byoCredentialFrom(raw: unknown): { credential?: ByoCredential; error?: string } {
+function byoCredentialFrom(raw: unknown, rawProvider?: unknown): { credential?: ByoCredential; error?: string } {
   if (!config.byoEnabled) {
     if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) return {};
     return { error: 'Bring-your-own API keys are disabled on this server.' };
   }
+  const provider = normalizeByoProvider(rawProvider, config.byoDefaultProvider);
+  if (provider.error) return { error: provider.error };
   const parsed = normalizeByoApiKey(raw);
   if (parsed.error) return { error: parsed.error };
-  return parsed.key ? { credential: { apiKey: parsed.key } } : {};
+  return parsed.key ? { credential: { apiKey: parsed.key, provider: provider.provider } } : {};
 }
 
 function mapSnakeToCamel(body: any): Record<string, any> {
@@ -2095,10 +2097,12 @@ app.get('/api/health', async (req) => ({
   model: llmConfigured() ? config.llm.model : null,
   byo: {
     enabled: config.byoEnabled,
-    provider: 'openai',
+    provider: config.byoDefaultProvider,
+    defaultProvider: config.byoDefaultProvider,
     llm: true,
-    tts: true,
-    stt: true,
+    tts: config.byoDefaultProvider === 'openai',
+    stt: config.byoDefaultProvider === 'openai',
+    providers: BYO_PROVIDERS,
   },
   apiKeyConfigured: Boolean(config.apiKey) || store.listApiKeys(teamIdFor(req)).length > 0,
   demos: store.listFlows(true, teamIdFor(req)).length,
@@ -2166,7 +2170,7 @@ app.get('/api/queue', async (req, reply) => {
 app.post('/api/stt', { bodyLimit: 12 * 1024 * 1024 }, async (req, reply) => {
   const body = (req.body || {}) as any;
   if (typeof body.audio !== 'string' || !body.audio) return bad(reply, 'audio (base64) is required');
-  const byo = byoCredentialFrom(body.byoKey);
+  const byo = byoCredentialFrom(body.byoKey, body.byoProvider);
   if (byo.error) return bad(reply, byo.error);
   let audio: Buffer;
   try {
@@ -4798,7 +4802,7 @@ app.get('/api/tts', async (req, reply) => {
 
 app.post('/api/tts', async (req, reply) => {
   const b = (req.body || {}) as any;
-  const byo = byoCredentialFrom(b.byoKey);
+  const byo = byoCredentialFrom(b.byoKey, b.byoProvider);
   if (byo.error) return bad(reply, byo.error);
   return handleTts(
     reply,
@@ -10445,7 +10449,7 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
       return;
     }
     if (msg.type === 'start') {
-      const byo = byoCredentialFrom(msg.byoKey);
+      const byo = byoCredentialFrom(msg.byoKey, msg.byoProvider);
       if (byo.error) {
         send({ type: 'error', message: byo.error });
         send({ type: 'state', status: 'ready' });

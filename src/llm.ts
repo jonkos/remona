@@ -1,6 +1,6 @@
 import { config } from './config.js';
 import * as store from './store.js';
-import type { ByoCredential } from './byo.js';
+import { byoProviderOf, type ByoCredential } from './byo.js';
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 export type LlmUsageContext = { teamId?: string; source?: string };
@@ -50,15 +50,34 @@ function isLoopback(baseUrl: string): boolean {
   }
 }
 
+type LlmEndpoint = { baseUrl: string; apiKey: string; model: string; jsonMode: boolean };
+
+function llmEndpoint(credential?: ByoCredential): LlmEndpoint {
+  if (credential?.apiKey && byoProviderOf(credential) === 'deepseek') {
+    return {
+      baseUrl: config.deepseek.baseUrl,
+      apiKey: credential.apiKey,
+      model: config.deepseek.model,
+      jsonMode: config.llm.jsonMode,
+    };
+  }
+  return {
+    baseUrl: config.llm.baseUrl,
+    apiKey: credential?.apiKey || config.llm.apiKey,
+    model: config.llm.model,
+    jsonMode: config.llm.jsonMode,
+  };
+}
+
 /** Cloud LLMs need an API key; a local OpenAI-compatible server (llama.cpp) does not. */
 export function llmConfigured(credential?: ByoCredential): boolean {
-  if (credential?.apiKey) return Boolean(config.llm.baseUrl) && !config.offline;
+  if (credential?.apiKey) return Boolean(llmEndpoint(credential).baseUrl) && !config.offline;
   return Boolean(config.llm.apiKey) || isLoopback(config.llm.baseUrl);
 }
 
 function llmHeaders(credential?: ByoCredential): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const apiKey = credential?.apiKey || config.llm.apiKey;
+  const apiKey = llmEndpoint(credential).apiKey;
   if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   return headers;
 }
@@ -96,20 +115,21 @@ function recordUsage(
 
 export async function chat(messages: ChatMessage[], ctx?: LlmUsageContext, credential?: ByoCredential): Promise<string> {
   if (!llmConfigured(credential)) throw new Error('LLM_API_KEY is not set');
+  const endpoint = llmEndpoint(credential);
   const cacheKey = credential ? '' : llmCacheKey(messages);
   const cached = llmCacheGet(cacheKey);
   if (cached) return cached;
   let lastError: Error | null = null;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(`${config.llm.baseUrl}/chat/completions`, {
+      const res = await fetch(`${endpoint.baseUrl}/chat/completions`, {
         method: 'POST',
         headers: llmHeaders(credential),
         body: JSON.stringify({
-          model: config.llm.model,
+          model: endpoint.model,
           messages,
           temperature: 0.2,
-          ...(config.llm.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+          ...(endpoint.jsonMode ? { response_format: { type: 'json_object' } } : {}),
         }),
         signal: AbortSignal.timeout(60_000),
       });
@@ -157,6 +177,7 @@ export async function chatStream(
 ): Promise<string> {
   if (!llmConfigured(credential)) throw new Error('LLM_API_KEY is not set');
   if (!onDelta) return chat(messages, ctx, credential);
+  const endpoint = llmEndpoint(credential);
   const cacheKey = credential ? '' : llmCacheKey(messages);
   const cached = llmCacheGet(cacheKey);
   if (cached) {
@@ -166,16 +187,16 @@ export async function chatStream(
   let full = '';
   let streamUsage: RawUsage | undefined;
   try {
-    const res = await fetch(`${config.llm.baseUrl}/chat/completions`, {
+    const res = await fetch(`${endpoint.baseUrl}/chat/completions`, {
       method: 'POST',
       headers: { ...llmHeaders(credential), Accept: 'text/event-stream' },
       body: JSON.stringify({
-        model: config.llm.model,
+        model: endpoint.model,
         messages,
         temperature: 0.2,
         stream: true,
         ...(ctx?.teamId ? { stream_options: { include_usage: true } } : {}),
-        ...(config.llm.jsonMode ? { response_format: { type: 'json_object' } } : {}),
+        ...(endpoint.jsonMode ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: AbortSignal.timeout(90_000),
     });
