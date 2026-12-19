@@ -195,7 +195,7 @@ function sanitizeText(text: string): string {
     .slice(0, 4000);
 }
 
-function wavDurationSeconds(buf: Buffer): number {
+export function wavDurationSeconds(buf: Buffer): number {
   if (buf.length < 44 || buf.toString('ascii', 0, 4) !== 'RIFF' || buf.toString('ascii', 8, 12) !== 'WAVE') {
     return 0;
   }
@@ -215,7 +215,8 @@ function wavDurationSeconds(buf: Buffer): number {
       byteRate = buf.readUInt32LE(body + 8);
       bits = buf.readUInt16LE(body + 14);
     } else if (id === 'data') {
-      dataSize = size;
+      // ffmpeg writing WAV to a pipe often leaves the chunk size as 0xFFFFFFFF.
+      dataSize = size === 0xffffffff || size > buf.length - body ? buf.length - body : size;
       break;
     }
     offset = body + size + (size % 2);

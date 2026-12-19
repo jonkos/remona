@@ -195,6 +195,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const [paused, setPaused] = React.useState(false);
   const [handoffBusy, setHandoffBusy] = React.useState(false);
   const [handoffSent, setHandoffSent] = React.useState(false);
+  const [handoffBookingUrl, setHandoffBookingUrl] = React.useState('');
   const [language, setLanguage] = React.useState('en');
   const [email, setEmail] = React.useState(urlCtx.visitor.email || '');
   const [emailError, setEmailError] = React.useState('');
@@ -631,12 +632,13 @@ export function Widget({ flowKey }: { flowKey: string }) {
 
     (async () => {
       try {
-        const infoQuery = urlCtx.language
-          ? `?lang=${encodeURIComponent(urlCtx.language)}${
-              urlCtx.linkCode ? `&remona_link=${encodeURIComponent(urlCtx.linkCode)}` : ''
-            }`
-          : '';
-        const infoRes = await fetch(`/api/d/${encodeURIComponent(flowKey)}${infoQuery}`);
+        const infoParams = new URLSearchParams();
+        if (urlCtx.language) infoParams.set('lang', urlCtx.language);
+        if (urlCtx.linkCode) infoParams.set('remona_link', urlCtx.linkCode);
+        if (urlCtx.source.exp) infoParams.set('exp', urlCtx.source.exp);
+        if (urlCtx.source.sig) infoParams.set('sig', urlCtx.source.sig);
+        const infoQuery = infoParams.toString();
+        const infoRes = await fetch(`/api/d/${encodeURIComponent(flowKey)}${infoQuery ? `?${infoQuery}` : ''}`);
         const info = await infoRes.json();
         if (!infoRes.ok) throw new Error(info.error || `HTTP ${infoRes.status}`);
         if (cancelled) return;
@@ -1239,12 +1241,19 @@ export function Widget({ flowKey }: { flowKey: string }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ reason: 'visitor_clicked' }),
       });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setHandoffSent(true);
+      setHandoffBookingUrl(String(data.bookingUrl || data.brief?.bookingUrl || ''));
       postParentEvent('handoff.requested', { reason: 'visitor_clicked' });
       setMessages((prev) => [
         ...prev,
-        { role: 'assistant', text: 'I have notified the team. Someone will pick this up and follow up with you — the conversation is saved so you do not need to repeat it.' },
+        {
+          role: 'assistant',
+          text: data.bookingUrl || data.brief?.bookingUrl
+            ? 'I have notified the team. Someone will pick this up and follow up with you — the conversation is saved so you do not need to repeat it. You can also book a time that works for you below.'
+            : 'I have notified the team. Someone will pick this up and follow up with you — the conversation is saved so you do not need to repeat it.',
+        },
       ]);
     } catch (err) {
       setErrorMsg(String((err as Error)?.message || err));
@@ -1877,6 +1886,11 @@ export function Widget({ flowKey }: { flowKey: string }) {
               >
                 {handoffSent ? 'Human notified ✓' : handoffBusy ? 'Notifying…' : 'Talk to a human'}
               </button>
+              {handoffSent && handoffBookingUrl && (
+                <a className="od-text-btn" href={handoffBookingUrl} target="_blank" rel="noreferrer">
+                  Book a time ↗
+                </a>
+              )}
               <button
                 type="button"
                 className="od-text-btn"
