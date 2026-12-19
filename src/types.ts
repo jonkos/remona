@@ -208,6 +208,61 @@ export type GoldenQuestion = {
   mustNotInclude?: string[];
 };
 
+export type BuyerPersonaId = 'skeptic' | 'cfo' | 'technical' | 'end_user' | 'champion';
+
+export type BuyerPanelTurnResult = {
+  stage: 'discovery' | 'objection' | 'next_step';
+  question: string;
+  answer: string;
+  answered: boolean;
+  score: number;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+};
+
+export type BuyerPanelGap = {
+  personaId: string;
+  personaLabel: string;
+  question: string;
+  reason: string;
+  keywords?: string[];
+};
+
+export type BuyerPanelSuggestedQuestion = GoldenQuestion & {
+  kind: 'regression' | 'gap';
+  personaId: string;
+};
+
+export type BuyerPanelPersonaResult = {
+  personaId: string;
+  label: string;
+  buyerName: string;
+  role: string;
+  goal: string;
+  turns: BuyerPanelTurnResult[];
+  answerScore: number;
+  persuasionScore: number;
+  verdict: 'strong' | 'mixed' | 'weak';
+  gaps: BuyerPanelGap[];
+  summary: string;
+};
+
+export type BuyerPanelRun = {
+  id: string;
+  flowId: string;
+  teamId: string;
+  createdAt: string;
+  mode: 'llm' | 'heuristic';
+  personaIds: string[];
+  personas: BuyerPanelPersonaResult[];
+  score: number;
+  answerScore: number;
+  persuasionScore: number;
+  gaps: BuyerPanelGap[];
+  suggestedQuestions: BuyerPanelSuggestedQuestion[];
+  summary: string;
+};
+
 export type FlowMarketplace = {
   category?: string;
   tags?: string[];
