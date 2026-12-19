@@ -422,6 +422,43 @@ select {
   border-color: rgba(245, 158, 11, 0.7);
   box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.14);
 }
+.od-byo-row {
+  max-width: 480px;
+  margin: 4px auto 14px;
+  text-align: left;
+}
+.od-byo-row label {
+  display: block;
+  margin-bottom: 6px;
+  color: var(--od-text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.od-byo-row label span {
+  color: var(--od-muted);
+  font-weight: 400;
+}
+.od-byo-row input {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--od-line);
+  color: var(--od-text);
+  border-radius: 12px;
+  padding: 11px 14px;
+  outline: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+.od-byo-row input:focus {
+  border-color: rgba(245, 158, 11, 0.7);
+  box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.14);
+}
+.od-byo-row p {
+  margin: 6px 2px 0;
+  color: var(--od-muted);
+  font-size: 11px;
+  line-height: 1.45;
+}
 .od-lobby-actions {
   display: flex;
   flex-wrap: wrap;

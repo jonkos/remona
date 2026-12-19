@@ -1,5 +1,6 @@
 import * as store from './store.js';
 import { applyPronunciations, synthesize, ttsAvailableFor } from './tts.js';
+import type { ByoCredential } from './byo.js';
 import type { Pronunciation } from './types.js';
 
 export type SpeakDeps = {
@@ -15,6 +16,8 @@ export type SpeakDeps = {
   voiceProfileId?: string;
   /** Terms rewritten only for speech (display text stays unchanged). */
   pronunciations?: Pronunciation[];
+  /** Optional visitor-supplied provider key for this session only. */
+  byoCredential?: ByoCredential;
 };
 
 /** Split a line into sentence-sized chunks so TTS can stream audio parts. */
@@ -72,7 +75,7 @@ export async function speakStreaming(text: string, sayId: string, deps: SpeakDep
   if (!text || deps.isClosed()) return;
   const spokenText = applyPronunciations(text, deps.pronunciations);
   const chunks = splitSpeechChunks(spokenText);
-  const ttsOn = ttsAvailableFor(deps.language);
+  const ttsOn = ttsAvailableFor(deps.language, undefined, deps.byoCredential);
   store.appendTranscript(deps.sessionId, { role: 'assistant', text });
 
   let sentMessage = false;
@@ -102,7 +105,7 @@ export async function speakStreaming(text: string, sayId: string, deps: SpeakDep
     let audio: { audioUrl: string; durationSeconds: number } | null = null;
     if (ttsOn) {
       try {
-        audio = await synthesize(chunks[i], deps.language, deps.voiceProfileId);
+        audio = await synthesize(chunks[i], deps.language, deps.voiceProfileId, deps.byoCredential);
       } catch (err) {
         console.error('TTS error:', (err as Error).message);
       }

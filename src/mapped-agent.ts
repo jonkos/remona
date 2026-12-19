@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from './config.js';
+import type { ByoCredential } from './byo.js';
 import { chatStream, llmConfigured, type ChatMessage } from './llm.js';
 import { answerFromKnowledge } from './offline.js';
 import { buildSnapshotMessage, buildSystemPrompt, extractPartialSay, parseAgentResponse } from './prompts.js';
@@ -34,6 +35,7 @@ export class MappedAgent {
   private language: string;
   private interrupted = false;
   private saySeq = 0;
+  private byoCredential?: ByoCredential;
   private readonly recorder: SessionRecorder;
   private readonly screens: ScreenRecord[];
   private index = 0;
@@ -208,6 +210,7 @@ export class MappedAgent {
       onAudioPart: (url, durationSeconds) => this.recorder.addAudioPart(url, durationSeconds),
       voiceProfileId: this.flow.voiceProfileId,
       pronunciations: this.flow.pronunciations,
+      byoCredential: this.byoCredential,
     });
   }
 
@@ -245,11 +248,11 @@ export class MappedAgent {
 
   private startUsesScripted(): boolean {
     const mode = this.agentMode();
-    return mode === 'scripted' || mode === 'hybrid' || !llmConfigured();
+    return mode === 'scripted' || mode === 'hybrid' || !llmConfigured(this.byoCredential);
   }
 
   private answerUsesLLM(): boolean {
-    return llmConfigured() && this.agentMode() !== 'scripted';
+    return llmConfigured(this.byoCredential) && this.agentMode() !== 'scripted';
   }
 
   private async runLLM(userText: string, opts: { answerOnly?: boolean } = {}) {
@@ -297,7 +300,7 @@ export class MappedAgent {
           streamedSay = partialSay.value;
           sayPromise = this.say(partialSay.value);
         }
-      }, { teamId: store.getSession(this.sessionId)?.teamId, source: 'mapped_agent' });
+      }, { teamId: store.getSession(this.sessionId)?.teamId, source: 'mapped_agent' }, this.byoCredential);
       if (sayPromise) await sayPromise;
       const parsed = parseAgentResponse(raw);
       if (!parsed) {
@@ -430,11 +433,17 @@ export class MappedAgent {
     }
   }
 
+  /** Set or clear the visitor's per-session provider key; it stays in memory only. */
+  setByoCredential(credential?: ByoCredential) {
+    this.byoCredential = credential?.apiKey ? { apiKey: credential.apiKey } : undefined;
+  }
+
   async close() {
     if (this.closed) return;
     this.closed = true;
     this.interrupted = true;
     this.paused = false;
+    this.byoCredential = undefined;
     const waiters = this.pauseWaiters.splice(0);
     for (const w of waiters) w();
     const recording = await this.recorder.stop();

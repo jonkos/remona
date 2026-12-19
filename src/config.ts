@@ -40,6 +40,10 @@ const s3SecretAccessKey = s3Allowed ? process.env.S3_SECRET_ACCESS_KEY || proces
 export const config = {
   root,
   offline,
+  /** Allow visitors to supply their own OpenAI-compatible key per demo session (memory only). */
+  byoEnabled:
+    !offline &&
+    !['0', 'false', 'off', 'no'].includes(String(process.env.REMONA_BYO_ENABLED || 'on').toLowerCase()),
   port: Number(process.env.PORT || 8787),
   /** Canonical public site URL (for /showcase fallbacks and links when this app hosts only the product). */
   websiteUrl: String(process.env.REMONA_WEBSITE_URL || '').trim().replace(/\/$/, ''),

@@ -198,6 +198,8 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const [handoffSent, setHandoffSent] = React.useState(false);
   const [handoffBookingUrl, setHandoffBookingUrl] = React.useState('');
   const [language, setLanguage] = React.useState('en');
+  const [byoKey, setByoKey] = React.useState('');
+  const [byoEnabled, setByoEnabled] = React.useState(false);
   const [email, setEmail] = React.useState(urlCtx.visitor.email || '');
   const [emailError, setEmailError] = React.useState('');
   const [consentGiven, setConsentGiven] = React.useState(false);
@@ -275,6 +277,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
   const partialBusyRef = React.useRef(false);
   const lastPartialTextRef = React.useRef('');
   const sessionIdRef = React.useRef('');
+  const byoKeyRef = React.useRef('');
   const visitorRef = React.useRef(urlCtx.visitor);
   const languageRef = React.useRef('en');
   const mutedRef = React.useRef(false);
@@ -296,6 +299,15 @@ export function Widget({ flowKey }: { flowKey: string }) {
 
   React.useEffect(() => {
     phaseRef.current = phase;
+  }, [phase]);
+  React.useEffect(() => {
+    byoKeyRef.current = byoKey;
+  }, [byoKey]);
+  React.useEffect(() => {
+    if (phase === 'done') {
+      byoKeyRef.current = '';
+      setByoKey('');
+    }
   }, [phase]);
   React.useEffect(() => {
     languageRef.current = language;
@@ -572,7 +584,12 @@ export function Widget({ flowKey }: { flowKey: string }) {
             const res = await fetch('/api/tts', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ text, language: languageRef.current, flow: flowKey }),
+              body: JSON.stringify({
+                text,
+                language: languageRef.current,
+                flow: flowKey,
+                ...(byoKeyRef.current.trim() ? { byoKey: byoKeyRef.current.trim() } : {}),
+              }),
             });
             if (!res.ok) throw new Error(`TTS ${res.status}`);
             const blob = await res.blob();
@@ -613,6 +630,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         const stt = h?.stt || null;
         sttInfoRef.current = stt;
         setSttEnabled(Boolean(stt?.enabled));
+        setByoEnabled(Boolean(h?.byo?.enabled));
       })
       .catch(() => {
         /* keep browser voice */
@@ -631,6 +649,8 @@ export function Widget({ flowKey }: { flowKey: string }) {
     phaseRef.current = 'lobby';
     setSelectedBranch('');
     setConsentGiven(false);
+    setByoKey('');
+    byoKeyRef.current = '';
     setAgentStatus('starting');
 
     (async () => {
@@ -809,6 +829,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
           mime: blob.type || 'audio/webm',
           language: languageRef.current,
           flow: flowKey,
+          ...(byoKeyRef.current.trim() ? { byoKey: byoKeyRef.current.trim() } : {}),
         }),
       });
       if (!res.ok) return;
@@ -840,6 +861,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
           mime: blob.type || 'audio/webm',
           language: languageRef.current,
           flow: flowKey,
+          ...(byoKeyRef.current.trim() ? { byoKey: byoKeyRef.current.trim() } : {}),
         }),
       });
       const data = await res.json();
@@ -1054,7 +1076,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
     if (micActiveRef.current || recRef.current) return;
     ensureAudioContext();
     if (
-      sttInfoRef.current?.enabled &&
+      (sttInfoRef.current?.enabled || Boolean(byoEnabled && byoKey.trim())) &&
       navigator.mediaDevices?.getUserMedia &&
       typeof (window as any).MediaRecorder !== 'undefined'
     ) {
@@ -1215,6 +1237,14 @@ export function Widget({ flowKey }: { flowKey: string }) {
       visitorRef.current = { ...visitorRef.current, email: typedEmail };
     }
     setEmailError('');
+    const trimmedByoKey = byoKey.trim();
+    if (
+      trimmedByoKey &&
+      (!byoEnabled || trimmedByoKey.length < 8 || trimmedByoKey.length > 512 || /\s/.test(trimmedByoKey))
+    ) {
+      setErrorMsg('Enter a valid OpenAI API key, or leave it empty for the scripted demo.');
+      return;
+    }
     if (f.consent?.required && sessionIdRef.current) {
       try {
         const res = await fetch(`/api/sessions/${encodeURIComponent(sessionIdRef.current)}/consent`, {
@@ -1260,6 +1290,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         visitor: visitorRef.current,
         language: languageRef.current,
         ...(branch ? { branch } : {}),
+        ...(trimmedByoKey ? { byoKey: trimmedByoKey } : {}),
       })
     );
     if (withMic) void startMic();
@@ -1302,6 +1333,8 @@ export function Widget({ flowKey }: { flowKey: string }) {
     stopSpeaking();
     setPaused(false);
     pausedRef.current = false;
+    byoKeyRef.current = '';
+    setByoKey('');
     try {
       wsRef.current?.send(JSON.stringify({ type: 'end' }));
     } catch {
@@ -1516,6 +1549,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
   }
 
   const agentReady = wsReady && agentStatus === 'ready';
+  const sttAvailableNow = sttEnabled || Boolean(byoEnabled && byoKey.trim());
   const statusLabel = paused
     ? 'Paused'
     : transcribing
@@ -1629,6 +1663,30 @@ export function Widget({ flowKey }: { flowKey: string }) {
                 />
                 <span>{flow.consent.text}</span>
               </label>
+            )}
+            {byoEnabled && (
+              <div className="od-byo-row">
+                <label htmlFor="od-byo-key">
+                  Bring your own OpenAI API key <span>(optional, this session only)</span>
+                </label>
+                <input
+                  id="od-byo-key"
+                  type="password"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="sk-…"
+                  value={byoKey}
+                  onChange={(e) => {
+                    setByoKey(e.target.value);
+                    byoKeyRef.current = e.target.value;
+                    if (errorMsg && /API key/i.test(errorMsg)) setErrorMsg('');
+                  }}
+                />
+                <p>
+                  Held in memory only for this session; never saved or logged. Leave empty to use the zero-cost
+                  scripted demo.
+                </p>
+              </div>
             )}
             <div className="od-lobby-actions">
               <button
@@ -1822,7 +1880,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
                     {interimText
                       ? `I hear: ${interimText}`
                       : `Listening — speak, or click “Type instead” below and type.${
-                          sttEnabled ? ' (Whisper prepoznaje govor)' : ''
+                          sttAvailableNow ? ' (Whisper prepoznaje govor)' : ''
                         }`}
                   </div>
                 )}
@@ -1967,7 +2025,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
               >
                 PTT: {pttMode ? 'on' : 'off'}
               </button>
-              <span className="od-mic-hint">AI agent · {sttEnabled ? 'Whisper STT' : 'browser voice'} · conversation saved as text</span>
+              <span className="od-mic-hint">AI agent · {sttAvailableNow ? 'Whisper STT' : 'browser voice'} · conversation saved as text</span>
             </div>
           </div>
         </div>

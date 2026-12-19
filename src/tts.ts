@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { config } from './config.js';
 import { getVoiceProfile } from './store.js';
+import type { ByoCredential } from './byo.js';
 import { getObject, mirrorFileToS3, objectStorageConfigured } from './object-storage.js';
 import type { Pronunciation, VoiceProfile } from './types.js';
 
@@ -58,7 +59,9 @@ function ttsDisabled(): boolean {
 
 export type CloudTtsProvider = 'elevenlabs' | 'openai';
 
-export function cloudTtsProvider(): CloudTtsProvider | null {
+export function cloudTtsProvider(credential?: ByoCredential): CloudTtsProvider | null {
+  // A visitor-supplied key opts this session into OpenAI TTS even when the server has no TTS configured.
+  if (credential?.apiKey && !config.offline) return 'openai';
   if (ttsDisabled()) return null;
   const explicit = config.tts.cloudProvider;
   if (explicit === 'local' || explicit === 'off' || explicit === 'none' || explicit === '0') return null;
@@ -69,12 +72,12 @@ export function cloudTtsProvider(): CloudTtsProvider | null {
   return null;
 }
 
-export function cloudTtsAvailable(): boolean {
-  return Boolean(cloudTtsProvider());
+export function cloudTtsAvailable(credential?: ByoCredential): boolean {
+  return Boolean(cloudTtsProvider(credential));
 }
 
-export function cloudTtsInfo() {
-  const provider = cloudTtsProvider();
+export function cloudTtsInfo(credential?: ByoCredential) {
+  const provider = cloudTtsProvider(credential);
   if (!provider) return { provider: null as CloudTtsProvider | null, configured: false };
   return {
     provider,
@@ -127,7 +130,7 @@ export function isTtsAvailable(): boolean {
   return isKokoroAvailable() || isPiperAvailable() || isZipVoiceAvailable() || isRvcAvailable();
 }
 
-export function ttsAvailableFor(language: string, voiceProfileId?: string): boolean {
+export function ttsAvailableFor(language: string, voiceProfileId?: string, credential?: ByoCredential): boolean {
   const profile = getVoiceProfile(voiceProfileId);
   if (profile) {
     if (profile.consent?.revokedAt) return false;
@@ -138,7 +141,7 @@ export function ttsAvailableFor(language: string, voiceProfileId?: string): bool
   }
   const lang = baseLang(language);
   const localAvailable = KOKORO_LANGS.includes(lang) ? isKokoroAvailable() : lang === 'sr' ? isPiperAvailable() : false;
-  if (cloudTtsAvailable() && (config.tts.cloudFirst || !localAvailable)) return true;
+  if (cloudTtsAvailable(credential) && (config.tts.cloudFirst || !localAvailable)) return true;
   return localAvailable;
 }
 
@@ -513,14 +516,15 @@ async function runCloudTts(
   text: string,
   language: string,
   outFile: string,
-  provider: CloudTtsProvider
+  provider: CloudTtsProvider,
+  credential?: ByoCredential
 ): Promise<void> {
   const lang = baseLang(language || 'en');
   if (provider === 'openai') {
     const res = await fetch(`${config.tts.openaiTtsBaseUrl}/audio/speech`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${config.tts.openaiTtsApiKey}`,
+        Authorization: `Bearer ${credential?.apiKey || config.tts.openaiTtsApiKey}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify({
@@ -625,7 +629,8 @@ export async function hydrateVoiceAssets(profile?: VoiceProfile | null): Promise
 async function synthesizeNow(
   text: string,
   language: string,
-  voiceProfileId?: string
+  voiceProfileId?: string,
+  credential?: ByoCredential
 ): Promise<TtsAudio | null> {
   const profile = getVoiceProfile(voiceProfileId);
   if (profile?.consent?.revokedAt) return null;
@@ -640,7 +645,7 @@ async function synthesizeNow(
   else if (!profile) {
     localEngine = KOKORO_LANGS.includes(lang) && isKokoroAvailable() ? 'kokoro' : lang === 'sr' && isPiperAvailable() ? 'piper' : null;
   }
-  const cloud = !profile ? cloudTtsProvider() : null;
+  const cloud = !profile ? cloudTtsProvider(credential) : null;
   const engine: 'kokoro' | 'piper' | 'zipvoice' | 'rvc' | CloudTtsProvider | null =
     cloud && (config.tts.cloudFirst || !localEngine) ? cloud : localEngine;
   if (!engine) return null;
@@ -685,7 +690,7 @@ async function synthesizeNow(
       } else if (engine === 'rvc') {
         await runRvc(clean, tmp, profile!);
       } else if (engine === 'elevenlabs' || engine === 'openai') {
-        await runCloudTts(clean, lang, tmp, engine);
+        await runCloudTts(clean, lang, tmp, engine, credential);
       } else {
         await runPiper(clean, tmp);
       }
@@ -730,18 +735,33 @@ async function synthesizeNow(
 let queue: Promise<unknown> = Promise.resolve();
 
 /** Serialized local/cloud synthesis in this process; used by both inline mode and the TTS worker itself. */
-export function synthesizeLocal(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
-  const task = () => synthesizeNow(text, language, voiceProfileId);
+export function synthesizeLocal(
+  text: string,
+  language: string,
+  voiceProfileId?: string,
+  credential?: ByoCredential
+): Promise<TtsAudio | null> {
+  const task = () => synthesizeNow(text, language, voiceProfileId, credential);
   const next = queue.then(task, task);
   queue = next.catch(() => {});
   return next;
 }
 
-async function synthesizeRemote(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
+async function synthesizeRemote(
+  text: string,
+  language: string,
+  voiceProfileId?: string,
+  credential?: ByoCredential
+): Promise<TtsAudio | null> {
   const res = await fetch(`${config.ttsWorkerUrl}/synthesize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, language, voiceProfileId }),
+    body: JSON.stringify({
+      text,
+      language,
+      voiceProfileId,
+      ...(credential?.apiKey ? { byoKey: credential.apiKey } : {}),
+    }),
     signal: AbortSignal.timeout(180_000),
   });
   if (!res.ok) {
@@ -753,9 +773,14 @@ async function synthesizeRemote(text: string, language: string, voiceProfileId?:
 }
 
 /** Synthesize through an external TTS worker when REMONA_TTS_WORKER_URL is configured, otherwise in-process. */
-export function synthesize(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
-  if (config.ttsWorkerUrl) return synthesizeRemote(text, language, voiceProfileId);
-  return synthesizeLocal(text, language, voiceProfileId);
+export function synthesize(
+  text: string,
+  language: string,
+  voiceProfileId?: string,
+  credential?: ByoCredential
+): Promise<TtsAudio | null> {
+  if (config.ttsWorkerUrl) return synthesizeRemote(text, language, voiceProfileId, credential);
+  return synthesizeLocal(text, language, voiceProfileId, credential);
 }
 
 /** Where cached audio files live (used by the /audio/:name route). */

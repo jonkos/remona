@@ -1,5 +1,6 @@
 import { config } from './config.js';
 import * as store from './store.js';
+import type { ByoCredential } from './byo.js';
 
 export type ChatMessage = { role: 'system' | 'user' | 'assistant'; content: string };
 export type LlmUsageContext = { teamId?: string; source?: string };
@@ -50,13 +51,15 @@ function isLoopback(baseUrl: string): boolean {
 }
 
 /** Cloud LLMs need an API key; a local OpenAI-compatible server (llama.cpp) does not. */
-export function llmConfigured(): boolean {
+export function llmConfigured(credential?: ByoCredential): boolean {
+  if (credential?.apiKey) return Boolean(config.llm.baseUrl) && !config.offline;
   return Boolean(config.llm.apiKey) || isLoopback(config.llm.baseUrl);
 }
 
-function llmHeaders(): Record<string, string> {
+function llmHeaders(credential?: ByoCredential): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (config.llm.apiKey) headers.Authorization = `Bearer ${config.llm.apiKey}`;
+  const apiKey = credential?.apiKey || config.llm.apiKey;
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   return headers;
 }
 
@@ -91,9 +94,9 @@ function recordUsage(
   }
 }
 
-export async function chat(messages: ChatMessage[], ctx?: LlmUsageContext): Promise<string> {
-  if (!llmConfigured()) throw new Error('LLM_API_KEY is not set');
-  const cacheKey = llmCacheKey(messages);
+export async function chat(messages: ChatMessage[], ctx?: LlmUsageContext, credential?: ByoCredential): Promise<string> {
+  if (!llmConfigured(credential)) throw new Error('LLM_API_KEY is not set');
+  const cacheKey = credential ? '' : llmCacheKey(messages);
   const cached = llmCacheGet(cacheKey);
   if (cached) return cached;
   let lastError: Error | null = null;
@@ -101,7 +104,7 @@ export async function chat(messages: ChatMessage[], ctx?: LlmUsageContext): Prom
     try {
       const res = await fetch(`${config.llm.baseUrl}/chat/completions`, {
         method: 'POST',
-        headers: llmHeaders(),
+        headers: llmHeaders(credential),
         body: JSON.stringify({
           model: config.llm.model,
           messages,
@@ -149,11 +152,12 @@ export async function chat(messages: ChatMessage[], ctx?: LlmUsageContext): Prom
 export async function chatStream(
   messages: ChatMessage[],
   onDelta?: (delta: string, full: string) => void,
-  ctx?: LlmUsageContext
+  ctx?: LlmUsageContext,
+  credential?: ByoCredential
 ): Promise<string> {
-  if (!llmConfigured()) throw new Error('LLM_API_KEY is not set');
-  if (!onDelta) return chat(messages, ctx);
-  const cacheKey = llmCacheKey(messages);
+  if (!llmConfigured(credential)) throw new Error('LLM_API_KEY is not set');
+  if (!onDelta) return chat(messages, ctx, credential);
+  const cacheKey = credential ? '' : llmCacheKey(messages);
   const cached = llmCacheGet(cacheKey);
   if (cached) {
     onDelta(cached, cached);
@@ -164,7 +168,7 @@ export async function chatStream(
   try {
     const res = await fetch(`${config.llm.baseUrl}/chat/completions`, {
       method: 'POST',
-      headers: { ...llmHeaders(), Accept: 'text/event-stream' },
+      headers: { ...llmHeaders(credential), Accept: 'text/event-stream' },
       body: JSON.stringify({
         model: config.llm.model,
         messages,
@@ -235,7 +239,7 @@ export async function chatStream(
   } catch (err) {
     if (!full.trim()) {
       try {
-        const content = await chat(messages, ctx);
+        const content = await chat(messages, ctx, credential);
         llmCacheSet(cacheKey, content);
         onDelta(content, content);
         return content;

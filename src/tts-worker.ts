@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { config } from './config.js';
+import { normalizeByoApiKey } from './byo.js';
 import * as store from './store.js';
 import { synthesizeLocal, ttsInfo } from './tts.js';
 
@@ -23,11 +24,23 @@ const server = http.createServer(async (req, res) => {
         body += chunk;
         if (body.length > 1_000_000) return json(res, 413, { error: 'request too large' });
       }
-      const input = JSON.parse(body || '{}') as { text?: string; language?: string; voiceProfileId?: string };
+      const input = JSON.parse(body || '{}') as {
+        text?: string;
+        language?: string;
+        voiceProfileId?: string;
+        byoKey?: unknown;
+      };
       const text = String(input.text || '');
       if (!text.trim()) return json(res, 400, { error: 'text is required' });
+      const byo = config.byoEnabled ? normalizeByoApiKey(input.byoKey) : {};
+      if (byo.error) return json(res, 400, { error: byo.error });
       if (store.postgresEnabled()) await store.refreshStoreFromPostgres().catch(() => undefined);
-      const audio = await synthesizeLocal(text, String(input.language || 'en'), input.voiceProfileId ? String(input.voiceProfileId) : undefined);
+      const audio = await synthesizeLocal(
+        text,
+        String(input.language || 'en'),
+        input.voiceProfileId ? String(input.voiceProfileId) : undefined,
+        byo.key ? { apiKey: byo.key } : undefined
+      );
       return json(res, 200, audio);
     }
     return json(res, 404, { error: 'not found' });

@@ -1,10 +1,13 @@
 import { config } from './config.js';
+import type { ByoCredential } from './byo.js';
 
 let probeCache: { at: number; available: boolean } | null = null;
 
 export type CloudSttProvider = 'openai';
 
-function cloudSttProvider(): CloudSttProvider | null {
+function cloudSttProvider(credential?: ByoCredential): CloudSttProvider | null {
+  // A visitor-supplied key opts this session into OpenAI-compatible STT without server spend.
+  if (credential?.apiKey && !config.offline) return 'openai';
   const mode = String(config.sttCloudProvider || 'auto').toLowerCase();
   if (mode === 'off' || mode === 'local') return null;
   if (mode === 'openai') return config.openaiSttApiKey ? 'openai' : null;
@@ -12,8 +15,8 @@ function cloudSttProvider(): CloudSttProvider | null {
   return null;
 }
 
-export function sttCloudInfo() {
-  const provider = cloudSttProvider();
+export function sttCloudInfo(credential?: ByoCredential) {
+  const provider = cloudSttProvider(credential);
   return {
     provider,
     configured: Boolean(provider),
@@ -38,8 +41,8 @@ function extensionFor(mime: string): string {
 }
 
 /** Probe the local whisper.cpp server (cached for a few seconds). */
-export async function sttAvailable(force = false): Promise<boolean> {
-  if (cloudSttProvider()) return true;
+export async function sttAvailable(force = false, credential?: ByoCredential): Promise<boolean> {
+  if (cloudSttProvider(credential)) return true;
   if (!config.whisperUrl) return false;
   if (!force && probeCache && Date.now() - probeCache.at < 10_000) return probeCache.available;
   try {
@@ -94,7 +97,8 @@ async function transcribeCloud(
   audio: Buffer,
   mime: string,
   language?: string,
-  hotwords?: string[]
+  hotwords?: string[],
+  credential?: ByoCredential
 ): Promise<{ text: string; language?: string }> {
   if (!audio.length) throw new Error('Empty audio');
   const ext = extensionFor(mime);
@@ -111,7 +115,7 @@ async function transcribeCloud(
   const baseUrl = provider === 'openai' ? config.openaiSttBaseUrl : 'https://api.openai.com/v1';
   const res = await fetch(`${baseUrl}/audio/transcriptions`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${config.openaiSttApiKey}` },
+    headers: { Authorization: `Bearer ${credential?.apiKey || config.openaiSttApiKey}` },
     body: form,
     signal: AbortSignal.timeout(60_000),
   });
@@ -127,14 +131,15 @@ export async function transcribeAudio(
   audio: Buffer,
   mime: string,
   language?: string,
-  hotwords?: string[]
+  hotwords?: string[],
+  credential?: ByoCredential
 ): Promise<{ text: string; language?: string }> {
   if (!audio.length) throw new Error('Empty audio');
-  const cloud = cloudSttProvider();
+  const cloud = cloudSttProvider(credential);
   const mode = String(config.sttCloudProvider || 'auto').toLowerCase();
-  if (cloud && mode === 'openai') {
+  if (cloud && (credential?.apiKey || mode === 'openai')) {
     try {
-      return await transcribeCloud(cloud, audio, mime, language, hotwords);
+      return await transcribeCloud(cloud, audio, mime, language, hotwords, credential);
     } catch (err) {
       if (config.whisperUrl) return transcribeLocal(audio, mime, language, hotwords);
       throw err;
@@ -144,10 +149,10 @@ export async function transcribeAudio(
     try {
       return await transcribeLocal(audio, mime, language, hotwords);
     } catch (err) {
-      if (cloud) return transcribeCloud(cloud, audio, mime, language, hotwords);
+      if (cloud) return transcribeCloud(cloud, audio, mime, language, hotwords, credential);
       throw err;
     }
   }
-  if (cloud) return transcribeCloud(cloud, audio, mime, language, hotwords);
+  if (cloud) return transcribeCloud(cloud, audio, mime, language, hotwords, credential);
   throw new Error('STT is not configured (set WHISPER_URL or OPENAI_STT_API_KEY with STT_CLOUD_PROVIDER=openai)');
 }

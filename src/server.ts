@@ -8,6 +8,7 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
+import { normalizeByoApiKey, type ByoCredential } from './byo.js';
 import { alertStats, notifyErrorAlert } from './alerts.js';
 import { hashPassword, parseCookies, passwordProblem, verifyPassword } from './auth.js';
 import { createCheckoutSession, createPortalSession, getStripeSubscriptionItem, listStripeInvoices, reportStripeMeterEvent, reportStripeTokenMeterEvent, stripeConfigured, stripeMeteringConfigured, stripeSeatSyncConfigured, stripeTokenMeteringConfigured, updateStripeSubscriptionSeats, verifyStripeSignature } from './billing.js';
@@ -1613,6 +1614,17 @@ function bad(reply: any, message: string) {
   return reply.code(400).send({ error: message });
 }
 
+/** Normalize an optional visitor-supplied provider key. It is never stored or echoed. */
+function byoCredentialFrom(raw: unknown): { credential?: ByoCredential; error?: string } {
+  if (!config.byoEnabled) {
+    if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) return {};
+    return { error: 'Bring-your-own API keys are disabled on this server.' };
+  }
+  const parsed = normalizeByoApiKey(raw);
+  if (parsed.error) return { error: parsed.error };
+  return parsed.key ? { credential: { apiKey: parsed.key } } : {};
+}
+
 function mapSnakeToCamel(body: any): Record<string, any> {
   const map: Record<string, string> = {
     target_url: 'targetUrl',
@@ -2070,6 +2082,13 @@ app.get('/api/health', async (req) => ({
   outbound: config.offline ? 'blocked' : 'allowed',
   llmConfigured: llmConfigured(),
   model: llmConfigured() ? config.llm.model : null,
+  byo: {
+    enabled: config.byoEnabled,
+    provider: 'openai',
+    llm: true,
+    tts: true,
+    stt: true,
+  },
   apiKeyConfigured: Boolean(config.apiKey) || store.listApiKeys(teamIdFor(req)).length > 0,
   demos: store.listFlows(true, teamIdFor(req)).length,
   tts: ttsInfo(),
@@ -2129,6 +2148,8 @@ app.get('/api/queue', async (req, reply) => {
 app.post('/api/stt', { bodyLimit: 12 * 1024 * 1024 }, async (req, reply) => {
   const body = (req.body || {}) as any;
   if (typeof body.audio !== 'string' || !body.audio) return bad(reply, 'audio (base64) is required');
+  const byo = byoCredentialFrom(body.byoKey);
+  if (byo.error) return bad(reply, byo.error);
   let audio: Buffer;
   try {
     audio = Buffer.from(body.audio, 'base64');
@@ -2137,7 +2158,7 @@ app.post('/api/stt', { bodyLimit: 12 * 1024 * 1024 }, async (req, reply) => {
   }
   if (audio.length < 80) return bad(reply, 'audio is too short');
   if (audio.length > 8 * 1024 * 1024) return bad(reply, 'audio is too large (max 8 MB)');
-  if (!(await sttAvailable())) {
+  if (!(await sttAvailable(false, byo.credential))) {
     return reply.code(503).send({ error: 'Local Whisper STT is not reachable (start whisper-server on WHISPER_URL).' });
   }
   try {
@@ -2147,7 +2168,8 @@ app.post('/api/stt', { bodyLimit: 12 * 1024 * 1024 }, async (req, reply) => {
       audio,
       String(body.mime || 'audio/webm'),
       body.language ? String(body.language) : undefined,
-      hotwords
+      hotwords,
+      byo.credential
     );
     return { ok: true, text: result.text, language: result.language || null };
   } catch (err) {
@@ -4701,18 +4723,25 @@ app.post('/api/meetings', async (req, reply) => {
 
 /* ------------------------------ local TTS (Piper) ------------------------------ */
 
-async function handleTts(reply: any, text: string, language: string, voiceProfileId?: string, flowKey?: string) {
+async function handleTts(
+  reply: any,
+  text: string,
+  language: string,
+  voiceProfileId?: string,
+  flowKey?: string,
+  credential?: ByoCredential
+) {
   if (!text.trim()) return bad(reply, 'text is required');
   const flow = flowKey ? store.findFlow(String(flowKey)) : undefined;
   const speakText = applyPronunciations(text, flow?.pronunciations);
   const profileId = voiceProfileId || flow?.voiceProfileId;
-  if (!ttsAvailableFor(language, profileId)) {
+  if (!ttsAvailableFor(language, profileId, credential)) {
     return reply.code(404).send({
       error: 'TTS is not available for this language/voice profile. Check local voices or select another profile.',
     });
   }
   try {
-    const audio = await synthesize(speakText, language, profileId);
+    const audio = await synthesize(speakText, language, profileId, credential);
     if (!audio) return bad(reply, 'Nothing to speak');
     const buf = fs.readFileSync(audio.file);
     const profile = store.getVoiceProfile(profileId);
@@ -4751,12 +4780,15 @@ app.get('/api/tts', async (req, reply) => {
 
 app.post('/api/tts', async (req, reply) => {
   const b = (req.body || {}) as any;
+  const byo = byoCredentialFrom(b.byoKey);
+  if (byo.error) return bad(reply, byo.error);
   return handleTts(
     reply,
     String(b.text || ''),
     String(b.language || 'en'),
     b.voiceProfileId || b.profileId ? String(b.voiceProfileId || b.profileId) : undefined,
-    b.flow ? String(b.flow) : undefined
+    b.flow ? String(b.flow) : undefined,
+    byo.credential
   );
 });
 
@@ -10345,6 +10377,12 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
       return;
     }
     if (msg.type === 'start') {
+      const byo = byoCredentialFrom(msg.byoKey);
+      if (byo.error) {
+        send({ type: 'error', message: byo.error });
+        send({ type: 'state', status: 'ready' });
+        return;
+      }
       if (!maxTimer) {
         maxTimer = setTimeout(() => {
           agentPromise.then(async (agent) => {
@@ -10355,7 +10393,10 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
         if (typeof maxTimer.unref === 'function') maxTimer.unref();
       }
       const agent = await agentPromise;
-      if (agent) agent.handleStart({ visitor: msg.visitor, language: msg.language, branch: msg.branch });
+      if (agent) {
+        agent.setByoCredential(byo.credential);
+        agent.handleStart({ visitor: msg.visitor, language: msg.language, branch: msg.branch });
+      }
     } else if (msg.type === 'interrupt') {
       const agent = await agentPromise;
       if (agent) agent.interrupt();
