@@ -412,11 +412,11 @@ pnpm test
 
 ## Current limitations / next phase
 
-- **Storage scaling limits** — with `DATABASE_URL`, `opendemo_state` is the shared state row with revision polling (last-write-wins, not distributed locking; normalized `remona_*` tables are still a read-model mirror). Media is local with an optional S3/R2 mirror + read-through for images/recordings/videos/captions; TTS audio/voice files remain local and there is no tracing yet. Video/highlight renders use a durable bounded in-process queue; browser sessions/TTS/recordings still run in the Node process.
+- **Storage scaling limits** — with `DATABASE_URL`, `opendemo_state` is the shared state row with revision polling (last-write-wins, not distributed locking; normalized `remona_*` tables are still a read-model mirror). Media is local with an optional S3/R2 mirror + read-through for images/recordings/videos/captions; TTS audio/voice files remain local. Request tracing uses `x-request-id` and captured errors include the request id and duration. Video/highlight renders use a durable bounded in-process queue; browser sessions/TTS/recordings still run in the Node process.
 - **Meeting bot limits** — scheduled browser auto-join is implemented (fills display name, clicks join, stays) with optional chat posting, TTS microphone greeting, screen-share request and opt-in WebRTC audio capture → Whisper/cloud STT transcript, summary and handoff delivery; meeting audio capture depends on the platform exposing remote WebRTC tracks, media/control selectors are platform-dependent, and waiting rooms or SSO-gated meetings may require host admission/credentials.
 - **Connectors** — knowledge connectors (GitHub/Notion/Zendesk/Confluence/GitBook) and CRM connectors (HubSpot/Pipedrive/Salesforce/Intercom/monday.com) work; installable Slack/Teams apps and provider OAuth browser flows are not built.
 - **Auth** — password accounts, invites, password reset, multi-workspace roles, trusted reverse-proxy SSO header hook and OIDC login with `google`/`microsoft` presets (plus any generic OIDC provider) are implemented; email one-time-code sign-in is not.
-- **Voice** — local Kokoro/Piper/ZipVoice/RVC works without keys; there is no built-in ElevenLabs-class cloud provider.
+- **Voice** — local Kokoro/Piper/ZipVoice/RVC works without keys; optional ElevenLabs/OpenAI cloud TTS uses your own provider key (there is no Remona-hosted voice tier).
 - **One Chromium per active live session** — bound concurrency by host memory; sandbox `preload` is not a persistent warm pool.
 - **Testing** — `pnpm test` (unit + integration), `pnpm test:e2e`, `pnpm test:postgres`; `docs/CEDRIC-PARITY.md` keeps the detailed gap audit.
 
