@@ -221,6 +221,35 @@ type ShareLink = {
   expiresAt?: string;
   signed?: boolean;
   expired?: boolean;
+  revoked?: boolean;
+  revokedAt?: string;
+  crm?: {
+    provider?: string;
+    event?: string;
+    externalId?: string;
+    contactId?: string;
+    leadId?: string;
+    dealId?: string;
+    stage?: string;
+    owner?: string;
+    amount?: number;
+    currency?: string;
+  };
+  personalization?: { uid?: string; name?: string; email?: string; company?: string; plan?: string; goal?: string };
+  videoJobId?: string;
+  video?: any;
+};
+
+type CrmWebhookInfo = {
+  endpoint: string;
+  configured: boolean;
+  enabled: boolean;
+  prefix?: string | null;
+  defaultFlowId?: string | null;
+  autoVideo: boolean;
+  defaultTtlHours: number;
+  lastReceivedAt?: string | null;
+  updatedAt?: string | null;
 };
 type OAuthTokenInfo = { client_id: string; client_name: string; user_id?: string | null; scope: string; created_at: string; expires_at: string };
 
@@ -539,6 +568,12 @@ export function Admin() {
   const [sessions, setSessions] = React.useState<SessionInfo[]>([]);
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const [keys, setKeys] = React.useState<ApiKey[]>([]);
+  const [crmWebhook, setCrmWebhook] = React.useState<CrmWebhookInfo | null>(null);
+  const [crmLinks, setCrmLinks] = React.useState<Array<ShareLink & { demoName?: string }>>([]);
+  const [crmSecret, setCrmSecret] = React.useState('');
+  const [crmForm, setCrmForm] = React.useState({ defaultFlowId: '', autoVideo: false, defaultTtlHours: '168', enabled: true });
+  const [crmMessage, setCrmMessage] = React.useState('');
+  const [crmBusy, setCrmBusy] = React.useState(false);
   const [health, setHealth] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -855,6 +890,27 @@ export function Admin() {
     setKeys(data.keys || []);
   }, []);
 
+  const reloadCrmWebhook = React.useCallback(async () => {
+    try {
+      const res = await fetch('/api/crm/webhook');
+      if (!res.ok) return;
+      const data = await res.json();
+      const webhook = data.webhook || null;
+      setCrmWebhook(webhook);
+      setCrmLinks(Array.isArray(data.links) ? data.links : []);
+      if (webhook) {
+        setCrmForm({
+          defaultFlowId: webhook.defaultFlowId || '',
+          autoVideo: Boolean(webhook.autoVideo),
+          defaultTtlHours: String(webhook.defaultTtlHours ?? 168),
+          enabled: webhook.enabled !== false,
+        });
+      }
+    } catch {
+      /* CRM webhook config is optional until the Developers view is used */
+    }
+  }, []);
+
   const reloadOAuthTokens = React.useCallback(async () => {
     try {
       const res = await fetch('/api/oauth/tokens');
@@ -993,13 +1049,13 @@ export function Admin() {
     try {
       const h = await fetch('/api/health').then((r) => r.json());
       setHealth(h);
-      await Promise.all([reloadFlows(), reloadDemoHealth(), reloadSessions(), reloadMeetings(), reloadKeys(), reloadOAuthTokens(), reloadRequests(), reloadTeam(), reloadInvites(), reloadAudit(), reloadBilling(), reloadVoices(), reloadTemplates(), reloadDomains(), reloadMarketplaceExtras()]);
+      await Promise.all([reloadFlows(), reloadDemoHealth(), reloadSessions(), reloadMeetings(), reloadKeys(), reloadCrmWebhook(), reloadOAuthTokens(), reloadRequests(), reloadTeam(), reloadInvites(), reloadAudit(), reloadBilling(), reloadVoices(), reloadTemplates(), reloadDomains(), reloadMarketplaceExtras()]);
     } catch (e) {
       setError(String((e as Error)?.message || e));
     } finally {
       setLoading(false);
     }
-  }, [reloadFlows, reloadDemoHealth, reloadSessions, reloadMeetings, reloadKeys, reloadOAuthTokens, reloadRequests, reloadTeam, reloadInvites, reloadAudit, reloadBilling, reloadVoices, reloadTemplates, reloadDomains, reloadMarketplaceExtras]);
+  }, [reloadFlows, reloadDemoHealth, reloadSessions, reloadMeetings, reloadKeys, reloadCrmWebhook, reloadOAuthTokens, reloadRequests, reloadTeam, reloadInvites, reloadAudit, reloadBilling, reloadVoices, reloadTemplates, reloadDomains, reloadMarketplaceExtras]);
 
   React.useEffect(() => {
     if (view !== 'ops') return;
@@ -2985,6 +3041,76 @@ export function Admin() {
       flash('Link removed (the address still works)');
     } catch {
       /* ignore */
+    }
+  };
+
+  const revokeShareLink = async (link: ShareLink) => {
+    if (!window.confirm('Revoke this link? Anyone with the address will lose access immediately.')) return;
+    try {
+      const res = await fetch(`/api/links/${encodeURIComponent(link.id)}/revoke`, { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setShareLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, ...data.link } : l)));
+      setCrmLinks((prev) => prev.map((l) => (l.id === link.id ? { ...l, ...data.link } : l)));
+      flash('Link revoked — the address stops working now');
+    } catch (err) {
+      toast.error(String((err as Error)?.message || err));
+    }
+  };
+
+  const saveCrmWebhook = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setCrmBusy(true);
+    setCrmMessage('');
+    try {
+      const res = await fetch('/api/crm/webhook', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          defaultFlowId: crmForm.defaultFlowId || null,
+          autoVideo: crmForm.autoVideo,
+          enabled: crmForm.enabled,
+          defaultTtlHours: crmForm.defaultTtlHours === '' ? null : Number(crmForm.defaultTtlHours),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCrmWebhook(data.webhook);
+      setCrmForm({
+        defaultFlowId: data.webhook?.defaultFlowId || '',
+        autoVideo: Boolean(data.webhook?.autoVideo),
+        defaultTtlHours: String(data.webhook?.defaultTtlHours ?? 168),
+        enabled: data.webhook?.enabled !== false,
+      });
+      setCrmMessage('CRM webhook settings saved.');
+    } catch (err) {
+      setCrmMessage(String((err as Error)?.message || err));
+    } finally {
+      setCrmBusy(false);
+    }
+  };
+
+  const rotateCrmWebhook = async () => {
+    if (!window.confirm('Rotate the CRM webhook secret? The previous secret stops working immediately.')) return;
+    setCrmBusy(true);
+    setCrmMessage('');
+    try {
+      const res = await fetch('/api/crm/webhook/rotate', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setCrmSecret(data.secret || '');
+      setCrmWebhook(data.webhook);
+      setCrmForm({
+        defaultFlowId: data.webhook?.defaultFlowId || '',
+        autoVideo: Boolean(data.webhook?.autoVideo),
+        defaultTtlHours: String(data.webhook?.defaultTtlHours ?? 168),
+        enabled: data.webhook?.enabled !== false,
+      });
+      setCrmMessage('New CRM webhook secret issued. Copy it now — it will not be shown again.');
+    } catch (err) {
+      setCrmMessage(String((err as Error)?.message || err));
+    } finally {
+      setCrmBusy(false);
     }
   };
 
@@ -5627,7 +5753,7 @@ export function Admin() {
                     <div className="dash-inline-title">Named share links (track which place brings people)</div>
                     {editingFlow ? (
                       <>
-                        <div className="dash-link-row">
+                        <div className="dash-link-row share-link-create">
                           <input
                             placeholder="e.g. Weekly email, Instagram ad, Help centre"
                             value={newLinkName}
@@ -5657,16 +5783,13 @@ export function Admin() {
                           <span>Sign the link (HMAC signature; expires after 7 days if no expiry is selected)</span>
                         </label>
                         {shareLinks.length > 0 && (
-                          <table className="dash-table compact">
+                          <table className="dash-table compact share-links-table">
                             <thead>
                               <tr>
                                 <th>Name</th>
                                 <th>Access</th>
                                 <th>Address</th>
-                                <th>Clicks</th>
-                                <th>Sessions</th>
-                                <th>Minutes</th>
-                                <th>Stars</th>
+                                <th>Activity</th>
                                 <th />
                               </tr>
                             </thead>
@@ -5685,38 +5808,68 @@ export function Admin() {
                                 const avg = l.avg_rating ?? computedAvg;
                                 return (
                                   <tr key={l.id}>
-                                    <td>{l.name}</td>
                                     <td>
-                                      {l.signed && <span className="dash-badge subtle">signed</span>}{' '}
-                                      {l.expiresAt ? (
-                                        <span className={`dash-badge subtle ${l.expired ? 'fail' : ''}`}>
-                                          {l.expired ? 'expired' : `expires ${fmtDate(l.expiresAt)}`}
-                                        </span>
-                                      ) : (
-                                        <span className="dash-muted small">no expiry</span>
+                                      <div>{l.name}</div>
+                                      {l.crm && (
+                                        <div className="dash-muted small">
+                                          {[l.crm.provider, l.crm.event, l.personalization?.company || l.personalization?.email]
+                                            .filter(Boolean)
+                                            .join(' · ')}
+                                        </div>
                                       )}
                                     </td>
                                     <td>
-                                      <code>{l.url || `${origin}/l/${l.code}`}</code>
+                                      <div className="share-link-access">
+                                        {l.crm && <span className="dash-badge subtle">CRM</span>}
+                                        {l.signed && <span className="dash-badge subtle">signed</span>}
+                                        {l.revoked && <span className="dash-badge subtle fail">revoked</span>}
+                                        {l.expiresAt ? (
+                                          <span className={`dash-badge subtle ${l.expired ? 'fail' : ''}`}>
+                                            {l.expired ? 'expired' : `expires ${new Date(l.expiresAt).toLocaleDateString()}`}
+                                          </span>
+                                        ) : (
+                                          <span className="dash-muted small">no expiry</span>
+                                        )}
+                                      </div>
                                     </td>
-                                    <td>{l.clicks}</td>
-                                    <td>{sessionsCount}</td>
-                                    <td>{minutes}</td>
-                                    <td>{avg != null ? avg.toFixed(1) : '—'}</td>
-                                    <td className="right">
-                                      <button
-                                        type="button"
-                                        className="dash-btn sm"
-                                        onClick={() => void copy(l.url || `${origin}/l/${l.code}`, 'Link copied')}
-                                      >
-                                        Copy
-                                      </button>
-                                      <button type="button" className="dash-btn sm" onClick={() => void renameShareLink(l)}>
-                                        Rename
-                                      </button>
-                                      <button type="button" className="dash-btn sm danger" onClick={() => void removeShareLink(l.id)}>
-                                        ×
-                                      </button>
+                                    <td>
+                                      <code className="share-link-url" title={l.url || `${origin}/l/${l.code}`}>
+                                        {origin}/l/{l.code}
+                                      </code>
+                                    </td>
+                                    <td>
+                                      <div className="share-link-stats">
+                                        <span>{l.clicks} clicks</span>
+                                        <span>{sessionsCount} sessions</span>
+                                        <span>{minutes} min</span>
+                                        {avg != null && <span>★ {avg.toFixed(1)}</span>}
+                                      </div>
+                                    </td>
+                                    <td>
+                                      <div className="share-link-actions">
+                                        {!l.revoked && !l.expired && (
+                                          <button
+                                            type="button"
+                                            className="dash-btn sm"
+                                            onClick={() => void copy(l.url || `${origin}/l/${l.code}`, 'Link copied')}
+                                          >
+                                            Copy
+                                          </button>
+                                        )}
+                                        {!l.revoked && (
+                                          <button type="button" className="dash-btn sm" onClick={() => void renameShareLink(l)}>
+                                            Rename
+                                          </button>
+                                        )}
+                                        {!l.revoked && (
+                                          <button type="button" className="dash-btn sm danger" onClick={() => void revokeShareLink(l)}>
+                                            Revoke
+                                          </button>
+                                        )}
+                                        <button type="button" className="dash-btn sm danger" onClick={() => void removeShareLink(l.id)}>
+                                          ×
+                                        </button>
+                                      </div>
                                     </td>
                                   </tr>
                                 );
@@ -8026,6 +8179,168 @@ export function Admin() {
                       </li>
                     ))}
                   </ul>
+                )}
+              </section>
+
+              <section className="dash-card" aria-labelledby="crm-webhook-title">
+                <div className="dash-section-head">
+                  <h3 id="crm-webhook-title">CRM-triggered demo links</h3>
+                  <span className={`dash-badge subtle ${crmWebhook?.configured && crmWebhook?.enabled ? 'ok' : ''}`}>
+                    {crmWebhook ? (crmWebhook.configured ? (crmWebhook.enabled ? 'connected' : 'paused') : 'not configured') : 'loading'}
+                  </span>
+                </div>
+                <p className="dash-muted small">
+                  Turn HubSpot, Pipedrive, Salesforce or any CRM webhook into a private personalized demo link. Buyer context is stored server-side, links are signed and expiring, and every link can be revoked instantly.
+                </p>
+                {crmWebhook ? (
+                  <>
+                    {crmWebhook.lastReceivedAt && (
+                      <div className="dash-muted small" style={{ marginTop: 6 }}>
+                        Last event received {fmtDate(crmWebhook.lastReceivedAt)}.
+                      </div>
+                    )}
+                    <div className="dash-inline-panel">
+                      <div className="dash-inline-title">Webhook endpoint</div>
+                      <div className="dash-link-row">
+                        <input readOnly value={crmWebhook.endpoint} aria-label="CRM webhook endpoint" />
+                        <button type="button" className="dash-btn sm" onClick={() => void copy(crmWebhook.endpoint, 'CRM webhook URL copied')}>
+                          Copy
+                        </button>
+                      </div>
+                      {crmSecret ? (
+                        <>
+                          <div className="dash-inline-title" style={{ marginTop: 10 }}>Webhook secret (shown once)</div>
+                          <div className="dash-link-row">
+                            <input readOnly value={crmSecret} aria-label="CRM webhook secret" />
+                            <button type="button" className="dash-btn sm" onClick={() => void copy(crmSecret, 'CRM webhook secret copied')}>
+                              Copy
+                            </button>
+                          </div>
+                          <div className="dash-hint">
+                            Store this secret in your CRM. Only a hash is kept on the server; it cannot be shown again.
+                          </div>
+                        </>
+                      ) : (
+                        <div className="dash-muted small" style={{ marginTop: 8 }}>
+                          {crmWebhook.configured
+                            ? `Secret configured (${crmWebhook.prefix || 'hidden'}…). Rotate to issue a new secret; the old one stops working immediately.`
+                            : 'Generate a secret and send it with each CRM event as X-Remona-CRM-Secret.'}
+                        </div>
+                      )}
+                    </div>
+                    <form className="dash-form" onSubmit={saveCrmWebhook}>
+                      <label className="dash-field">
+                        <span>Default demo for CRM events</span>
+                        <select
+                          value={crmForm.defaultFlowId}
+                          onChange={(e) => setCrmForm({ ...crmForm, defaultFlowId: e.target.value })}
+                        >
+                          <option value="">First active demo</option>
+                          {flows
+                            .filter((flow) => flow.status !== 'archived')
+                            .map((flow) => (
+                              <option key={flow.id} value={flow.id}>
+                                {flow.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                      <div className="dash-grid2">
+                        <label className="dash-field">
+                          <span>Link lifetime (hours, 0 = no expiry)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={43800}
+                            value={crmForm.defaultTtlHours}
+                            onChange={(e) => setCrmForm({ ...crmForm, defaultTtlHours: e.target.value })}
+                          />
+                        </label>
+                        <label className="dash-field checkbox crm-check">
+                          <input
+                            type="checkbox"
+                            checked={crmForm.autoVideo}
+                            onChange={(e) => setCrmForm({ ...crmForm, autoVideo: e.target.checked })}
+                          />
+                          <span>Queue a personalized walkthrough video with each link</span>
+                        </label>
+                      </div>
+                      <label className="dash-field checkbox">
+                        <input
+                          type="checkbox"
+                          checked={crmForm.enabled}
+                          onChange={(e) => setCrmForm({ ...crmForm, enabled: e.target.checked })}
+                        />
+                        <span>Accept CRM events on the webhook endpoint</span>
+                      </label>
+                      <div className="dash-rec-actions">
+                        <button type="submit" className="dash-btn primary sm" disabled={crmBusy}>
+                          {crmBusy ? 'Saving…' : 'Save CRM settings'}
+                        </button>
+                        <button type="button" className="dash-btn sm" onClick={() => void rotateCrmWebhook()} disabled={crmBusy}>
+                          {crmWebhook.configured ? 'Rotate secret' : 'Generate secret'}
+                        </button>
+                      </div>
+                    </form>
+                    {crmMessage && <div className="dash-muted small">{crmMessage}</div>}
+                    <details style={{ marginTop: 8 }}>
+                      <summary className="dash-muted small">Example CRM event</summary>
+                      <pre className="dash-code">{`POST ${crmWebhook.endpoint}
+X-Remona-CRM-Secret: YOUR_SECRET
+Content-Type: application/json
+
+{
+  "event": "lead.created",
+  "provider": "hubspot",
+  "lead": { "id": "lead-1", "email": "ana@acme.com", "name": "Ana Petrovic", "company": "Acme Inc." },
+  "deal": { "id": "deal-1", "stage": "qualified", "amount": 4200, "currency": "EUR" },
+  "goal": "create the first invoice"
+}`}</pre>
+                    </details>
+                    {crmLinks.length > 0 && (
+                      <div style={{ marginTop: 10 }}>
+                        <div className="dash-inline-title">Recent CRM links</div>
+                        <ul className="finding-list">
+                          {crmLinks.slice(0, 6).map((link) => (
+                            <li key={link.id}>
+                              <div>
+                                <strong>{link.personalization?.name || link.personalization?.company || link.personalization?.email || link.name}</strong>{' '}
+                                {link.crm?.event && <span className="dash-badge subtle">{link.crm.event}</span>}{' '}
+                                {link.revoked ? (
+                                  <span className="dash-badge subtle fail">revoked</span>
+                                ) : link.expired ? (
+                                  <span className="dash-badge subtle fail">expired</span>
+                                ) : null}
+                                <div className="dash-muted small">
+                                  {[link.demoName || link.demoId, link.crm?.stage, link.crm?.provider, link.personalization?.company]
+                                    .filter(Boolean)
+                                    .join(' · ')}
+                                </div>
+                              </div>
+                              <div className="dash-rec-actions">
+                                {!link.revoked && !link.expired && (
+                                  <button
+                                    type="button"
+                                    className="dash-btn sm"
+                                    onClick={() => void copy(link.url || `${origin}/l/${link.code}`, 'CRM link copied')}
+                                  >
+                                    Copy
+                                  </button>
+                                )}
+                                {!link.revoked && (
+                                  <button type="button" className="dash-btn sm danger" onClick={() => void revokeShareLink(link)}>
+                                    Revoke
+                                  </button>
+                                )}
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <div className="dash-muted small">Loading CRM webhook settings…</div>
                 )}
               </section>
 

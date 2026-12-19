@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from './config.js';
@@ -12,6 +12,9 @@ import type {
   ChangeRequest,
   CrmContext,
   CrmDelivery,
+  CrmLinkMeta,
+  CrmWebhookConfig,
+  DemoPersonalization,
   FlowForkSource,
   FlowMarketplace,
   GoldenQuestion,
@@ -496,6 +499,51 @@ function normalizeMeetingBotActions(raw: any): MeetingBotActions | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function normalizeCrmWebhook(raw: any, existing?: CrmWebhookConfig): CrmWebhookConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return existing;
+  const out: CrmWebhookConfig = { ...(existing || {}) };
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  if (raw.secretHash !== undefined) {
+    const value = String(raw.secretHash || '').trim().slice(0, 128);
+    if (value) out.secretHash = value;
+    else delete out.secretHash;
+  }
+  if (raw.secretPrefix !== undefined) {
+    const value = String(raw.secretPrefix || '').trim().slice(0, 32);
+    if (value) out.secretPrefix = value;
+    else delete out.secretPrefix;
+  }
+  if (raw.defaultFlowId !== undefined) {
+    const value = String(raw.defaultFlowId || '').trim().slice(0, 120);
+    if (value) out.defaultFlowId = value;
+    else delete out.defaultFlowId;
+  }
+  if (raw.autoVideo !== undefined) out.autoVideo = Boolean(raw.autoVideo);
+  if (raw.defaultTtlHours !== undefined) {
+    if (raw.defaultTtlHours === null || raw.defaultTtlHours === '') delete out.defaultTtlHours;
+    else {
+      const hours = Number(raw.defaultTtlHours);
+      if (Number.isFinite(hours)) out.defaultTtlHours = Math.max(0, Math.min(43800, Math.round(hours)));
+      else delete out.defaultTtlHours;
+    }
+  }
+  if (raw.lastReceivedAt !== undefined) {
+    const value = String(raw.lastReceivedAt || '').trim();
+    if (value) out.lastReceivedAt = value;
+    else delete out.lastReceivedAt;
+  }
+  if (raw.updatedAt !== undefined) {
+    const value = String(raw.updatedAt || '').trim();
+    if (value) out.updatedAt = value;
+    else delete out.updatedAt;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function hashCrmSecret(secret: string): string {
+  return createHash('sha256').update(`remona-crm-webhook:${secret}`).digest('hex');
+}
+
 function normalizeTeam(raw: any): Team | null {
   if (!raw || !raw.id) return null;
   const plan = planOf(raw.plan).id;
@@ -504,6 +552,7 @@ function normalizeTeam(raw: any): Team | null {
   const leadRouting = normalizeLeadRouting(raw.leadRouting);
   const customDomains = normalizeCustomDomains(raw.customDomains);
   const reporting = normalizeReporting(raw.reporting);
+  const crmWebhook = normalizeCrmWebhook(raw.crmWebhook);
   const marketplaceAuthor = normalizeMarketplaceAuthor(raw.marketplaceAuthor);
   const metering =
     raw.metering && typeof raw.metering === 'object' && raw.metering.periodStart
@@ -579,6 +628,7 @@ function normalizeTeam(raw: any): Team | null {
     ...(leadRouting ? { leadRouting } : {}),
     ...(customDomains ? { customDomains } : {}),
     ...(reporting ? { reporting } : {}),
+    ...(crmWebhook ? { crmWebhook } : {}),
     ...(marketplaceAuthor ? { marketplaceAuthor } : {}),
     ...(raw.dataRetentionDays !== undefined && Number.isFinite(Number(raw.dataRetentionDays)) ? { dataRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(raw.dataRetentionDays)))) } : {}),
     createdAt: raw.createdAt || now(),
@@ -2259,13 +2309,21 @@ export function createShareLink(
   demoId: string,
   name: string,
   teamId?: string,
-  opts: { expiresAt?: string; signed?: boolean } = {}
+  opts: {
+    expiresAt?: string;
+    signed?: boolean;
+    personalization?: DemoPersonalization;
+    crm?: CrmLinkMeta;
+    videoJobId?: string;
+    codeLength?: number;
+  } = {}
 ): ShareLink {
   const d = load();
   const flow = getFlow(demoId);
   const taken = new Set(d.links.map((l) => l.code));
-  let code = randomToken(7);
-  while (taken.has(code)) code = randomToken(7);
+  const length = Math.max(7, Math.min(32, Math.floor(Number(opts.codeLength) || 7)));
+  let code = randomToken(length);
+  while (taken.has(code)) code = randomToken(length);
   const link: ShareLink = {
     id: randomUUID().slice(0, 8),
     teamId: flow?.teamId || teamId || DEFAULT_TEAM_ID,
@@ -2275,6 +2333,9 @@ export function createShareLink(
     clicks: 0,
     ...(opts.signed ? { signed: true } : {}),
     ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+    ...(opts.personalization ? { personalization: opts.personalization } : {}),
+    ...(opts.crm ? { crm: opts.crm } : {}),
+    ...(opts.videoJobId ? { videoJobId: opts.videoJobId } : {}),
     createdAt: now(),
   };
   d.links.push(link);
@@ -2282,14 +2343,21 @@ export function createShareLink(
   return link;
 }
 
-/** Update link name and/or signed expiry settings. */
+/** Update link name, access settings and/or stored buyer context. */
 export function updateShareLink(
   id: string,
-  patch: { name?: string; expiresAt?: string | null; signed?: boolean },
+  patch: {
+    name?: string;
+    expiresAt?: string | null;
+    signed?: boolean;
+    personalization?: DemoPersonalization | null;
+    crm?: CrmLinkMeta;
+    videoJobId?: string;
+  },
   teamId?: string
 ): ShareLink | undefined {
   const d = load();
-  const link = d.links.find((l) => l.id === id && !l.removedAt && (!teamId || l.teamId === teamId));
+  const link = d.links.find((l) => l.id === id && !l.removedAt && !l.revokedAt && (!teamId || l.teamId === teamId));
   if (!link) return undefined;
   if (patch.name !== undefined) link.name = String(patch.name || '').trim().slice(0, 120) || link.name;
   if (patch.expiresAt !== undefined) {
@@ -2299,6 +2367,15 @@ export function updateShareLink(
   if (patch.signed !== undefined) {
     if (patch.signed) link.signed = true;
     else delete link.signed;
+  }
+  if (patch.personalization !== undefined) {
+    if (patch.personalization) link.personalization = patch.personalization;
+    else delete link.personalization;
+  }
+  if (patch.crm !== undefined) link.crm = patch.crm;
+  if (patch.videoJobId !== undefined) {
+    if (patch.videoJobId) link.videoJobId = patch.videoJobId;
+    else delete link.videoJobId;
   }
   save();
   return link;
@@ -2388,6 +2465,90 @@ export function deleteCustomDomain(teamId: string, id: string): boolean {
 
 export function findShareLinkByCode(code: string): ShareLink | undefined {
   return load().links.find((l) => l.code === code);
+}
+
+/** Find the current non-revoked CRM link for one external lead/deal so repeated events update one link. */
+export function findCrmShareLink(
+  demoId: string,
+  teamId: string,
+  provider: string,
+  externalId: string
+): ShareLink | undefined {
+  return load().links.find(
+    (l) =>
+      l.demoId === demoId &&
+      l.teamId === teamId &&
+      !l.revokedAt &&
+      l.crm?.provider === provider &&
+      l.crm?.externalId === externalId
+  );
+}
+
+/** Immediately revoke a link; its address stops resolving and sessions are rejected. */
+export function revokeShareLink(id: string, teamId?: string): ShareLink | undefined {
+  const d = load();
+  const link = d.links.find((l) => l.id === id && !l.removedAt && (!teamId || l.teamId === teamId));
+  if (!link) return undefined;
+  if (!link.revokedAt) link.revokedAt = now();
+  save();
+  return link;
+}
+
+/** Rotate a workspace's CRM webhook secret. Only the hash and a short prefix are stored. */
+export function rotateCrmWebhookSecret(teamId: string): { team: Team; secret: string; config: CrmWebhookConfig } | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team) return undefined;
+  const secret = `rmcrm_${randomBytes(24).toString('base64url')}`;
+  const existing = team.crmWebhook || {};
+  const config: CrmWebhookConfig = {
+    ...existing,
+    enabled: true,
+    secretHash: hashCrmSecret(secret),
+    secretPrefix: secret.slice(0, 12),
+    updatedAt: now(),
+  };
+  team.crmWebhook = config;
+  save();
+  return { team, secret, config };
+}
+
+/** Resolve the team that owns a presented CRM webhook secret. */
+export function findTeamByCrmSecret(secret: string): Team | undefined {
+  const raw = String(secret || '').trim();
+  if (!raw) return undefined;
+  const wanted = hashCrmSecret(raw);
+  const wantedBuf = Buffer.from(wanted, 'utf8');
+  for (const team of load().teams) {
+    const cfg = team.crmWebhook;
+    if (!cfg?.secretHash) continue;
+    const storedBuf = Buffer.from(cfg.secretHash, 'utf8');
+    if (storedBuf.length === wantedBuf.length && timingSafeEqual(storedBuf, wantedBuf)) return team;
+  }
+  return undefined;
+}
+
+export function updateCrmWebhook(
+  teamId: string,
+  patch: Partial<CrmWebhookConfig>
+): { team: Team; config: CrmWebhookConfig } | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team) return undefined;
+  const config = normalizeCrmWebhook({ ...patch, updatedAt: now() }, team.crmWebhook);
+  if (!config) {
+    delete team.crmWebhook;
+    save();
+    return undefined;
+  }
+  team.crmWebhook = config;
+  save();
+  return { team, config };
+}
+
+export function touchCrmWebhook(teamId: string): void {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team?.crmWebhook) return;
+  team.crmWebhook.lastReceivedAt = now();
+  save();
 }
 
 export function recordShareLinkClick(code: string, visitorKey?: string) {
@@ -2862,6 +3023,11 @@ export function updateTeam(id: string, patch: Partial<Team>): Team | undefined {
     const reporting = normalizeReporting(patch.reporting, team.reporting);
     if (reporting) team.reporting = reporting;
     else delete team.reporting;
+  }
+  if (patch.crmWebhook !== undefined) {
+    const crmWebhook = normalizeCrmWebhook(patch.crmWebhook, team.crmWebhook);
+    if (crmWebhook) team.crmWebhook = crmWebhook;
+    else delete team.crmWebhook;
   }
   if (patch.marketplaceAuthor !== undefined) {
     const author = normalizeMarketplaceAuthor(patch.marketplaceAuthor, team.marketplaceAuthor);
