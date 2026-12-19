@@ -50,3 +50,13 @@ The app runs ordered migrations at startup (`remona_migrations`); do not restore
 - `GET /api/auth/status` / owner sign-in works.
 - `GET /api/gallery` and a public `/d/acme-demo` page load.
 - A new session and change request can be created, then delete/mark the test request.
+
+## Restore drill log
+
+### 2026-12-19 — Sliplane volume backup
+
+- Ran `~/db/remona-backup.sh`; archive `remona-data-20261219-135644.tar.gz` (253 KiB, gzip + JSON verified).
+- Extracted into a temporary directory and started a local server from the matching build with `DATA_DIR` pointing at the restored copy (production was not modified).
+- Restored `db.json`: 1 flow, 6 sessions, 1 team, 1 user, plus media files.
+- Verification: `GET /api/health` -> 200 (`ok: true`, `auth.required: true`, `auth.users: 1`), `GET /api/d/acme-demo` -> 200, `GET /api/gallery` -> 200.
+- Result: restore path works. The temporary directory was deleted after the check.
