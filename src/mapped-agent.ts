@@ -45,7 +45,7 @@ export class MappedAgent {
   ) {
     this.language = flow.language || 'en';
     this.screens = (flow.screens || []).filter((s) => s && s.image);
-    this.recorder = new SessionRecorder(sessionId);
+    this.recorder = new SessionRecorder(sessionId, store.recordingAllowed(sessionId, flow.teamId));
   }
 
   static async create(sessionId: string, flow: Flow, send: (msg: unknown) => void): Promise<MappedAgent> {

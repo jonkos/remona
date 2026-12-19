@@ -699,7 +699,7 @@ export type ChangeRequest = {
 };
 
 export type SessionRecording = {
-  status: 'recording' | 'ready' | 'failed';
+  status: 'recording' | 'ready' | 'failed' | 'skipped';
   videoUrl?: string;
   /** Wall-clock start of the recording, used to align transcript times to the video. */
   startedAt?: string;
@@ -788,6 +788,8 @@ export type Session = {
   mcpAgent?: McpAgentState;
   /** Throwaway per-visitor sandbox lease, when the demo uses sandbox.perVisitor. */
   sandboxLease?: SandboxLease;
+  /** Automatic PII redaction applied to this session at end (or by an admin sweep). */
+  redaction?: SessionRedaction;
   createdAt: string;
 };
 
@@ -1080,6 +1082,8 @@ export type Team = {
   crmWebhook?: CrmWebhookConfig;
   /** Marketplace author profile and author verification state. */
   marketplaceAuthor?: MarketplaceAuthorProfile;
+  /** Privacy, PII redaction and recording-consent settings. */
+  privacy?: TeamPrivacySettings;
   /** Reusable brand voice presets for demos, previews and multilingual variants. */
   brandVoices?: BrandVoice[];
   createdAt: string;
@@ -1251,6 +1255,64 @@ export type Snapshot = {
   title: string;
   text: string;
   interactive: InteractiveElement[];
+};
+
+/* F10: auto-redaction, consent vault and data-subject requests */
+export type RedactionEntityType = 'email' | 'phone' | 'credit_card' | 'ssn' | 'ip' | 'iban';
+
+export type SessionRedaction = {
+  at: string;
+  transcripts: boolean;
+  recording: boolean;
+  entities: RedactionEntityType[];
+  counts: Record<string, number>;
+  total: number;
+  /** Where recording redaction happened: visual blur at capture time, or not enabled. */
+  recordingMode?: 'capture' | 'none';
+};
+
+export type TeamPrivacySettings = {
+  /** Master switch for automatic PII redaction. */
+  redactionEnabled?: boolean;
+  /** Redact transcript, answers, summary and drafts when a session ends (default true when enabled). */
+  redactTranscripts?: boolean;
+  /** Blur PII in new screen recordings and recorded mapped screens (default true when enabled). */
+  redactRecordings?: boolean;
+  /** PII entity families to remove (default all). */
+  redactionEntities?: RedactionEntityType[];
+  /** Refuse to record a session unless the visitor granted recording consent. */
+  requireConsentForRecording?: boolean;
+  /** Consent statement shown to visitors and stored as proof. */
+  consentText?: string;
+  consentVersion?: string;
+};
+
+export type ConsentPurpose = 'recording' | 'transcript' | 'ai_processing' | 'marketing';
+
+export type ConsentRecord = {
+  id: string;
+  teamId: string;
+  /** Public verification token shown to the subject / stored as proof. */
+  token: string;
+  purpose: ConsentPurpose;
+  status: 'granted' | 'revoked';
+  subjectEmail?: string;
+  subjectName?: string;
+  subjectCompany?: string;
+  sessionId?: string;
+  demoId?: string;
+  statement: string;
+  version: string;
+  method: 'web_form' | 'api' | 'imported' | 'voice';
+  grantedAt: string;
+  revokedAt?: string;
+  revokedBy?: string;
+  expiresAt?: string;
+  ip?: string;
+  userAgent?: string;
+  /** SHA-256 of the canonical proof (subject + purpose + statement + version + grantedAt + IP/UA). */
+  proofHash: string;
+  note?: string;
 };
 
 /** Trust Center: public security/compliance answers, gated documents and access audit. */

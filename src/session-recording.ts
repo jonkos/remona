@@ -83,10 +83,10 @@ export class SessionRecorder {
   private dir = '';
   private closed = false;
 
-  constructor(private readonly sessionId: string) {}
+  constructor(private readonly sessionId: string, private readonly enabled = true) {}
 
   start() {
-    if (this.startedAt) return;
+    if (!this.enabled || this.startedAt) return;
     try {
       this.dir = path.join(config.dataDir, 'recordings');
       fs.mkdirSync(this.dir, { recursive: true });
@@ -138,7 +138,7 @@ export class SessionRecorder {
   }
 
   addFrame(base64: string) {
-    if (!base64 || this.closed) return;
+    if (!this.enabled || !base64 || this.closed) return;
     try {
       this.latestFrame = Buffer.from(base64, 'base64');
     } catch {
@@ -147,7 +147,7 @@ export class SessionRecorder {
   }
 
   addAudioPart(audioUrl: string, durationSeconds: number) {
-    if (!this.startedAt || !audioUrl || this.closed) return;
+    if (!this.enabled || !this.startedAt || !audioUrl || this.closed) return;
     const hash = path.basename(String(audioUrl).split('?')[0]);
     if (!hash) return;
     const file = path.join(config.tts.cacheDir, hash);
@@ -197,6 +197,14 @@ export class SessionRecorder {
   }
 
   async stop(): Promise<SessionRecording> {
+    if (!this.enabled) {
+      this.closed = true;
+      return {
+        status: 'skipped',
+        error: 'Recording skipped: visitor recording consent is required.',
+        createdAt: new Date().toISOString(),
+      };
+    }
     if (this.closed) return { status: 'failed', error: 'recorder already stopped' };
     this.closed = true;
     if (this.timer) clearInterval(this.timer);

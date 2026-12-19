@@ -20,6 +20,7 @@ import { DemoAgent } from './agent.js';
 import { runMeetingBot } from './meeting-bot.js';
 import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
+import { REDACTION_ENTITIES, normalizeRedactionEntities } from './redaction.js';
 import {
   accessTrustDocument,
   askTrustQuestion,
@@ -310,7 +311,8 @@ function isPublicApi(req: any): boolean {
   if (url.startsWith('/api/track/')) return true;
   if (url.startsWith('/audio/') || url.startsWith('/images/') || url.startsWith('/.well-known/')) return true;
   if (url === '/mcp') return true;
-  if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(lead|rating|answers|visitor|handoff)$/.test(url)) return true;
+  if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(lead|rating|answers|visitor|handoff|consent)$/.test(url)) return true;
+  if (req.method === 'GET' && /^\/api\/consents\/verify\/[^/]+$/.test(url)) return true;
   return false;
 }
 
@@ -331,6 +333,8 @@ app.addHook('onRequest', async (req, reply) => {
       rule = { bucket: 'leads', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/api\/marketplace\/templates\/[^/]+\/reviews$/.test(url)) {
       rule = { bucket: 'reviews', limit: config.rateLimitReviewsPerMin };
+    } else if (method === 'POST' && /^\/api\/sessions\/[^/]+\/consent$/.test(url)) {
+      rule = { bucket: 'consent', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/api\/trust\/[^/]+\/(ask|documents\/[^/]+\/access)$/.test(url)) {
       rule = { bucket: 'trust', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/oauth\/(authorize|token|register|revoke)$/.test(url)) {
@@ -857,6 +861,15 @@ function publicFlow(flow: Flow, variant?: 'A' | 'B', personalization?: DemoPerso
     qualify: flow.qualify,
     screens: flow.mode === 'mapped' ? flow.screens : [],
     branding: publicBrandingForFlow(flow),
+    ...(store.effectiveTeamPrivacy(flow.teamId).requireConsentForRecording
+      ? {
+          consent: {
+            required: true,
+            text: store.effectiveTeamPrivacy(flow.teamId).consentText,
+            version: store.effectiveTeamPrivacy(flow.teamId).consentVersion,
+          },
+        }
+      : {}),
   };
 }
 
@@ -3015,8 +3028,9 @@ app.post('/api/retention/run', async (req, reply) => {
   const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
   const result = store.pruneSessionsBefore(cutoff, teamIdFor(req));
   cleanupSessionMedia(result.sessionIds);
-  audit(req, 'privacy.retention_run', `${result.sessions} sessions older than ${days}d`);
-  return { ok: true, days, cutoff, sessions: result.sessions };
+  const consents = store.pruneConsentsBefore(cutoff, teamIdFor(req));
+  audit(req, 'privacy.retention_run', `${result.sessions} sessions and ${consents} consent record(s) older than ${days}d`);
+  return { ok: true, days, cutoff, sessions: result.sessions, consents };
 });
 
 app.get('/api/privacy/export', async (req, reply) => {
@@ -3025,8 +3039,16 @@ app.get('/api/privacy/export', async (req, reply) => {
   const email = String(q.email || '').trim().toLowerCase();
   if (!email.includes('@')) return bad(reply, 'Valid email is required.');
   const data = store.exportSessionsByEmail(email, teamIdFor(req));
+  const consents = store.consentsForEmail(email, teamIdFor(req));
   audit(req, 'privacy.exported', email);
-  return { email, exportedAt: new Date().toISOString(), sessions: data.sessions, findings: data.findings };
+  return {
+    email,
+    exportedAt: new Date().toISOString(),
+    sessions: data.sessions,
+    findings: data.findings,
+    consents,
+    redaction: store.redactionStats(teamIdFor(req)),
+  };
 });
 
 app.post('/api/privacy/delete', async (req, reply) => {
@@ -3036,8 +3058,245 @@ app.post('/api/privacy/delete', async (req, reply) => {
   if (!email.includes('@')) return bad(reply, 'Valid email is required.');
   const result = store.deleteSessionsByEmail(email, teamIdFor(req));
   cleanupSessionMedia(result.sessionIds);
-  audit(req, 'privacy.deleted', `${email} (${result.sessions} sessions)`);
-  return { ok: true, email, sessions: result.sessions };
+  const consents = store.deleteConsentsByEmail(email, teamIdFor(req));
+  audit(req, 'privacy.deleted', `${email} (${result.sessions} sessions, ${consents} consent record(s))`);
+  return { ok: true, email, sessions: result.sessions, consents };
+});
+
+const CONSENT_PURPOSES = ['recording', 'transcript', 'ai_processing', 'marketing'] as const;
+
+function privacySettingsPayload(team: Team) {
+  return {
+    redaction: store.effectiveTeamPrivacy(team.id),
+    availableEntities: REDACTION_ENTITIES,
+    consentStats: store.consentStats(team.id),
+    redactionStats: store.redactionStats(team.id),
+    effectiveRetentionDays: team.dataRetentionDays !== undefined ? team.dataRetentionDays : config.retentionDays,
+  };
+}
+
+function cleanPrivacyEmail(value: unknown): string {
+  const email = String(value || '').trim().toLowerCase();
+  return email.length <= 240 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : '';
+}
+
+app.get('/api/privacy/redaction', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  return privacySettingsPayload(team);
+});
+
+app.patch('/api/privacy/redaction', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const patch: any = {};
+  for (const key of ['redactionEnabled', 'redactTranscripts', 'redactRecordings', 'requireConsentForRecording'] as const) {
+    if (body[key] !== undefined) patch[key] = Boolean(body[key]);
+  }
+  if (body.redactionEntities !== undefined) {
+    if (!Array.isArray(body.redactionEntities)) return bad(reply, 'redactionEntities must be an array.');
+    patch.redactionEntities = normalizeRedactionEntities(body.redactionEntities);
+  }
+  if (body.consentText !== undefined) {
+    const text = String(body.consentText || '').trim();
+    if (text.length > 2000) return bad(reply, 'consentText must be 2,000 characters or fewer.');
+    if (text) patch.consentText = text;
+  }
+  if (body.consentVersion !== undefined) {
+    const version = String(body.consentVersion || '').trim().slice(0, 40);
+    if (version) patch.consentVersion = version;
+  }
+  const updated = store.updateTeam(team.id, { privacy: { ...(team.privacy || {}), ...patch } });
+  if (!updated) return reply.code(404).send({ error: 'team not found' });
+  audit(
+    req,
+    'privacy.redaction_updated',
+    `enabled=${Boolean(store.effectiveTeamPrivacy(team.id).redactionEnabled)} consentRequired=${Boolean(store.effectiveTeamPrivacy(team.id).requireConsentForRecording)}`
+  );
+  return privacySettingsPayload(updated);
+});
+
+app.post('/api/privacy/redact-sessions', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const sessions = store.allSessions(team.id);
+  let redacted = 0;
+  let total = 0;
+  const entities: Record<string, number> = {};
+  for (const session of sessions) {
+    const result = store.redactSessionTranscript(session.id, team.id);
+    if (!result) continue;
+    redacted += 1;
+    total += result.total;
+    for (const [key, count] of Object.entries(result.counts)) entities[key] = (entities[key] || 0) + count;
+  }
+  audit(req, 'privacy.redaction_sweep', `${redacted} session(s), ${total} entity(ies)`);
+  return { ok: true, sessions: redacted, total, entities, ...privacySettingsPayload(team) };
+});
+
+app.get('/api/privacy/consents', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const q = (req.query || {}) as any;
+  return {
+    consents: store.listConsents(team.id, {
+      ...(q.email ? { email: String(q.email) } : {}),
+      ...(q.purpose ? { purpose: String(q.purpose) } : {}),
+      ...(q.status ? { status: String(q.status) } : {}),
+      ...(q.q ? { q: String(q.q) } : {}),
+      ...(q.limit ? { limit: Number(q.limit) } : {}),
+    }),
+    stats: store.consentStats(team.id),
+  };
+});
+
+app.post('/api/privacy/consents', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const email = body.subjectEmail ? cleanPrivacyEmail(body.subjectEmail) : '';
+  if (body.subjectEmail && !email) return bad(reply, 'Enter a valid subject email.');
+  if (!email && !body.sessionId) return bad(reply, 'subjectEmail or sessionId is required.');
+  const purpose = String(body.purpose || 'recording') as (typeof CONSENT_PURPOSES)[number];
+  if (!CONSENT_PURPOSES.includes(purpose)) return bad(reply, 'purpose must be recording, transcript, ai_processing or marketing.');
+  if (body.sessionId) {
+    const session = store.getSession(String(body.sessionId), team.id);
+    if (!session) return reply.code(404).send({ error: 'Session not found.' });
+  }
+  let expiresAt: string | undefined;
+  if (body.expiresAt) {
+    const date = new Date(String(body.expiresAt));
+    if (!Number.isFinite(date.getTime())) return bad(reply, 'expiresAt must be a valid date.');
+    expiresAt = date.toISOString();
+  }
+  const statement = body.statement !== undefined ? String(body.statement || '').trim() : undefined;
+  if (statement !== undefined && statement.length > 2000) return bad(reply, 'statement must be 2,000 characters or fewer.');
+  const record = store.createConsent({
+    teamId: team.id,
+    purpose,
+    ...(body.status === 'revoked' ? { status: 'revoked' as const } : {}),
+    ...(email ? { subjectEmail: email } : {}),
+    ...(body.subjectName ? { subjectName: String(body.subjectName) } : {}),
+    ...(body.subjectCompany ? { subjectCompany: String(body.subjectCompany) } : {}),
+    ...(body.sessionId ? { sessionId: String(body.sessionId) } : {}),
+    ...(body.demoId ? { demoId: String(body.demoId) } : {}),
+    ...(statement ? { statement } : {}),
+    ...(body.version ? { version: String(body.version) } : {}),
+    method: ['web_form', 'api', 'imported', 'voice'].includes(body.method) ? body.method : 'imported',
+    ...(expiresAt ? { expiresAt } : {}),
+    ...(body.ip ? { ip: String(body.ip) } : {}),
+    ...(body.userAgent ? { userAgent: String(body.userAgent) } : {}),
+    ...(body.note ? { note: String(body.note) } : {}),
+  });
+  store.addAudit(team.id, (req as any).authUser?.id, 'privacy.consent_recorded', `${record.subjectEmail || record.sessionId || record.id} · ${record.purpose}`);
+  return reply.code(201).send({ consent: record });
+});
+
+app.get('/api/privacy/consents/export', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const q = (req.query || {}) as any;
+  const format = String(q.format || 'json').toLowerCase() === 'csv' ? 'csv' : 'json';
+  const consents = store.listConsents(team.id, {
+    ...(q.email ? { email: String(q.email) } : {}),
+    ...(q.purpose ? { purpose: String(q.purpose) } : {}),
+    ...(q.status ? { status: String(q.status) } : {}),
+    ...(q.q ? { q: String(q.q) } : {}),
+    limit: 2000,
+  });
+  store.addAudit(team.id, (req as any).authUser?.id, 'privacy.consents_exported', `${consents.length} record(s) as ${format}`);
+  const fileName = `remona-consents-${new Date().toISOString().slice(0, 10)}.${format}`;
+  if (format === 'csv') {
+    const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['id', 'purpose', 'status', 'subjectEmail', 'subjectName', 'subjectCompany', 'statement', 'version', 'method', 'grantedAt', 'revokedAt', 'expiresAt', 'proofHash', 'token', 'sessionId', 'demoId', 'note'];
+    const csv = [
+      header.join(','),
+      ...consents.map((c) =>
+        [c.id, c.purpose, c.status, c.subjectEmail || '', c.subjectName || '', c.subjectCompany || '', c.statement, c.version, c.method, c.grantedAt, c.revokedAt || '', c.expiresAt || '', c.proofHash, c.token, c.sessionId || '', c.demoId || '', c.note || '']
+          .map(cell)
+          .join(',')
+      ),
+    ].join('\n');
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .send(csv);
+  }
+  return reply
+    .header('Content-Disposition', `attachment; filename="${fileName}"`)
+    .send({ exportedAt: new Date().toISOString(), teamId: team.id, count: consents.length, consents });
+});
+
+app.post('/api/privacy/consents/:id/revoke', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const user = (req as any).authUser as User | undefined;
+  const record = store.revokeConsent(team.id, String((req.params as any).id || ''), user?.email);
+  if (!record) return reply.code(404).send({ error: 'Consent record not found.' });
+  store.addAudit(team.id, user?.id, 'privacy.consent_revoked', `${record.subjectEmail || record.sessionId || record.id} · ${record.purpose}`);
+  return { consent: record };
+});
+
+app.post('/api/sessions/:id/consent', async (req, reply) => {
+  const session = store.getSession(String((req.params as any).id || ''));
+  if (!session) return reply.code(404).send({ error: 'session not found' });
+  const body = (req.body || {}) as any;
+  const purpose = String(body.purpose || 'recording') as (typeof CONSENT_PURPOSES)[number];
+  if (!CONSENT_PURPOSES.includes(purpose)) return bad(reply, 'purpose must be recording, transcript, ai_processing or marketing.');
+  const providedEmail = body.email || body.subjectEmail;
+  const email = providedEmail ? cleanPrivacyEmail(providedEmail) : String(session.visitor?.email || session.lead?.email || '').toLowerCase();
+  if (providedEmail && !email) return bad(reply, 'Enter a valid email address.');
+  const record = store.createConsent({
+    teamId: session.teamId,
+    purpose,
+    subjectEmail: email || undefined,
+    subjectName: String(body.name || body.subjectName || session.visitor?.name || session.lead?.name || '') || undefined,
+    subjectCompany: String(body.company || body.subjectCompany || session.visitor?.company || '') || undefined,
+    sessionId: session.id,
+    demoId: session.flowId,
+    ...(body.statement ? { statement: String(body.statement) } : {}),
+    ...(body.version ? { version: String(body.version) } : {}),
+    method: 'web_form',
+    ip: String(req.ip || (req as any).socket?.remoteAddress || '').slice(0, 80),
+    userAgent: String(req.headers?.['user-agent'] || '').slice(0, 300),
+  });
+  store.addAudit(session.teamId, undefined, 'privacy.consent_recorded', `${record.subjectEmail || session.id} · ${record.purpose}`);
+  return reply.code(201).send({ consent: record, token: record.token });
+});
+
+app.get('/api/consents/verify/:token', async (req, reply) => {
+  const record = store.findConsentByToken(String((req.params as any).token || ''));
+  if (!record) return reply.code(404).send({ error: 'Consent record not found.' });
+  const expired = Boolean(record.expiresAt && new Date(record.expiresAt).getTime() <= Date.now());
+  return {
+    valid: record.status === 'granted' && !expired,
+    consent: {
+      id: record.id,
+      teamId: record.teamId,
+      purpose: record.purpose,
+      status: record.status,
+      subjectEmail: record.subjectEmail || null,
+      subjectName: record.subjectName || null,
+      subjectCompany: record.subjectCompany || null,
+      statement: record.statement,
+      version: record.version,
+      method: record.method,
+      grantedAt: record.grantedAt,
+      revokedAt: record.revokedAt || null,
+      expiresAt: record.expiresAt || null,
+      proofHash: record.proofHash,
+      sessionId: record.sessionId || null,
+      demoId: record.demoId || null,
+    },
+  };
 });
 
 app.get('/api/privacy/policy', async (req, reply) => {
@@ -3091,6 +3350,17 @@ app.get('/api/privacy/policy', async (req, reply) => {
       export: 'GET /api/privacy/export?email=<visitor-email>',
       delete: 'POST /api/privacy/delete { "email": "<visitor-email>" }',
       runRetention: 'POST /api/retention/run { "days": <optional> }',
+      consents: 'GET /api/privacy/consents',
+      consentExport: 'GET /api/privacy/consents/export?format=csv|json',
+      verifyConsent: 'GET /api/consents/verify/<token>',
+    },
+    redaction: store.effectiveTeamPrivacy(team.id),
+    redactionStats: store.redactionStats(team.id),
+    consents: store.consentStats(team.id),
+    consentPolicy: {
+      requireConsentForRecording: store.effectiveTeamPrivacy(team.id).requireConsentForRecording,
+      text: store.effectiveTeamPrivacy(team.id).consentText,
+      version: store.effectiveTeamPrivacy(team.id).consentVersion,
     },
     audit: { read: '/api/audit', export: '/api/audit/export?format=csv|json' },
     subprocessors,
@@ -6352,6 +6622,7 @@ app.post('/api/flows/:id/screens/record', async (req, reply) => {
   const flow = teamFlow(req, String((req.params as any).id));
   if (!flow) return reply.code(404).send({ error: 'flow not found' });
   const body = (req.body || {}) as any;
+  const privacy = store.effectiveTeamPrivacy(flow.teamId);
   try {
     const result = await recordScreens({
       startUrl: String(body.startUrl || flow.targetUrl),
@@ -6363,6 +6634,8 @@ app.post('/api/flows/:id/screens/record', async (req, reply) => {
       maxScreens: body.maxScreens,
       waitMs: body.waitMs,
       allowedOrigins: flow.allowedOrigins,
+      redactPii: privacy.redactionEnabled && privacy.redactRecordings,
+      redactionEntities: privacy.redactionEntities,
     });
     const patch: Record<string, unknown> = { screens: result.screens, mode: 'mapped' };
     if (body.setSteps !== false && result.screens.length) {

@@ -13,6 +13,7 @@ import { buildSnapshotMessage, buildSystemPrompt, extractPartialSay, parseAgentR
 import * as store from './store.js';
 import { speakStreaming } from './voice.js';
 import { SessionRecorder } from './session-recording.js';
+import { piiRedactionInit } from './redaction.js';
 import type { DemoBranch, Flow, Snapshot, VisitorInfo } from './types.js';
 
 const INTERACTIVE_SELECTOR =
@@ -46,7 +47,7 @@ export class DemoAgent {
     private readonly cdp: CDPSession
   ) {
     this.language = flow.language || 'en';
-    this.recorder = new SessionRecorder(sessionId);
+    this.recorder = new SessionRecorder(sessionId, store.recordingAllowed(sessionId, flow.teamId));
   }
 
   static async create(sessionId: string, flow: Flow, send: (msg: unknown) => void): Promise<DemoAgent> {
@@ -56,6 +57,10 @@ export class DemoAgent {
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const privacy = store.effectiveTeamPrivacy(flow.teamId);
+    if (privacy.redactionEnabled && privacy.redactRecordings) {
+      await context.addInitScript(piiRedactionInit, privacy.redactionEntities);
+    }
     const page = await context.newPage();
     const cdp = await context.newCDPSession(page);
     const agent = new DemoAgent(sessionId, flow, send, browser, context, page, cdp);
