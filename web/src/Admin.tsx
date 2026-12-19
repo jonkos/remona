@@ -3529,7 +3529,7 @@ export function Admin() {
       <div className="dash">
         <div className="dash-auth-wrap">
           <div className="dash-card dash-auth-card">
-            <div className="dash-brand"><span className="dash-logo-dot" /><span>Remona</span></div>
+            <div className="dash-brand"><img className="dash-brand-logo" src="/logo.svg" alt="Remona" /></div>
             <div className="dash-empty">Loading…</div>
           </div>
         </div>
@@ -3543,7 +3543,7 @@ export function Admin() {
         <div className="dash">
           <div className="dash-auth-wrap">
             <form className="dash-card dash-auth-card" onSubmit={confirmPasswordReset}>
-              <div className="dash-brand"><span className="dash-logo-dot" /><span>Remona</span></div>
+              <div className="dash-brand"><img className="dash-brand-logo" src="/logo.svg" alt="Remona" /></div>
               <h1>Choose a new password</h1>
               <p className="dash-sub">Your reset link is valid for a limited time and can be used once.</p>
               <label className="dash-field">
@@ -3586,7 +3586,7 @@ export function Admin() {
         <div className="dash">
           <div className="dash-auth-wrap">
             <form className="dash-card dash-auth-card" onSubmit={requestPasswordReset}>
-              <div className="dash-brand"><span className="dash-logo-dot" /><span>Remona</span></div>
+              <div className="dash-brand"><img className="dash-brand-logo" src="/logo.svg" alt="Remona" /></div>
               <h1>Reset password</h1>
               <p className="dash-sub">Enter your account email. If email is configured, we send a one-time reset link.</p>
               <label className="dash-field">
@@ -3622,7 +3622,7 @@ export function Admin() {
       <div className="dash">
         <div className="dash-auth-wrap">
           <form className="dash-card dash-auth-card" onSubmit={submitAuth}>
-            <div className="dash-brand"><span className="dash-logo-dot" /><span>Remona</span></div>
+            <div className="dash-brand"><img className="dash-brand-logo" src="/logo.svg" alt="Remona" /></div>
             <h1>{joining ? 'Join your workspace' : setup ? 'Create the owner account' : creating ? 'Create a new workspace' : 'Sign in'}</h1>
             <p className="dash-sub">
               {joining
@@ -3720,11 +3720,18 @@ export function Admin() {
       <aside className="dash-side" aria-label="Dashboard sidebar">
         <div className="dash-brand">
           {teamData?.team?.branding?.logoUrl ? (
-            <img className="dash-brand-logo" src={teamData.team.branding.logoUrl} alt="" />
+            <>
+              <img className="dash-brand-logo" src={teamData.team.branding.logoUrl} alt="" />
+              <span>{teamData?.team?.branding?.brandName || 'Remona'}</span>
+            </>
+          ) : teamData?.team?.branding?.brandName && teamData.team.branding.brandName !== 'Remona' ? (
+            <>
+              <span className="dash-logo-dot" />
+              <span>{teamData.team.branding.brandName}</span>
+            </>
           ) : (
-            <span className="dash-logo-dot" />
+            <img className="dash-brand-logo" src="/logo.svg" alt="Remona" />
           )}
-          <span>{teamData?.team?.branding?.brandName || 'Remona'}</span>
         </div>
         <div className="dash-org">
           <div className="dash-org-badge">{(teamData?.team?.name || 'O').slice(0, 1).toUpperCase()}</div>

@@ -173,7 +173,7 @@ export function Host({ flowKey }: { flowKey: string }) {
     return (
       <div className="host-page">
         <div className="host-card host-error">
-          <div className="host-brand"><span className="host-dot" /> Remona · Meeting host</div>
+          <div className="host-brand"><img className="host-logo" src="/logo.svg" alt="Remona" /><span>Meeting host</span></div>
           <h1>Demo unavailable</h1>
           <p>{error}</p>
           <a className="host-btn" href="/admin">← Dashboard</a>
@@ -185,7 +185,7 @@ export function Host({ flowKey }: { flowKey: string }) {
   return (
     <div className="host-page">
       <header className="host-top">
-        <div className="host-brand"><span className="host-dot" /> Remona · Meeting host</div>
+        <div className="host-brand"><img className="host-logo" src="/logo.svg" alt="Remona" /><span>Meeting host</span></div>
         <div className="host-top-right">
           <span className="host-pill">Live call helper</span>
           <a className="host-link" href="/admin">Dashboard ↗</a>

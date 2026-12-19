@@ -13,8 +13,7 @@ export const siteNav = [
 export function SiteLogo({ light = false }: { light?: boolean }) {
   return (
     <a className={`site-logo ${light ? 'light' : ''}`} href="/" aria-label="Remona — home">
-      <span className="site-logo-mark" aria-hidden />
-      <span>Remona</span>
+      <img className="site-logo-img" src="/logo.svg" alt="Remona" />
     </a>
   );
 }

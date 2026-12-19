@@ -2567,13 +2567,16 @@ a { color: var(--accent); }
 
 /* White-label branding in the public demo widget */
 .od-brand-logo { height: 24px; width: auto; max-width: 160px; object-fit: contain; display: block; }
+.od-logo-img { height: 20px; width: auto; display: block; }
+.host-logo { height: 21px; width: auto; display: block; }
 .od-powered { margin-top: 10px; font-size: 12px; line-height: 1.55; color: var(--od-muted); text-align: center; }
 .od-powered a { color: var(--od-accent); text-decoration: none; font-weight: 600; }
 .od-powered a:hover { text-decoration: underline; }
 .od-logo .od-brand-logo + * { display: inline; }
 
 /* White-label dashboard brand */
-.dash-brand-logo { height: 24px; width: auto; max-width: 140px; object-fit: contain; display: block; }
+.dash-brand-logo { height: 23px; width: auto; max-width: 160px; object-fit: contain; display: block; }
+.host-brand > span { font-size: 13px; font-weight: 600; color: var(--muted); letter-spacing: 0; }
 .dash-org a.dash-org-sub { display: inline-block; text-decoration: none; color: var(--accent); }
 
 /* Editor split preview + autosave status */

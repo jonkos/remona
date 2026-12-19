@@ -2243,7 +2243,7 @@ function oauthAuthPage(opts: {
         <button class="oauth-btn" type="submit" name="action" value="deny">Deny</button>
       </form>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Authorize MCP client — Remona</title><link rel="stylesheet" href="/fonts/fonts.css" />
+<title>Authorize MCP client — Remona</title><link rel="icon" href="/favicon.svg" type="image/svg+xml" /><link rel="stylesheet" href="/fonts/fonts.css" />
 <style>
   body{margin:0;background:#f4f0e6;color:#1e211c;font-family:'IBM Plex Sans','Segoe UI',sans-serif;line-height:1.5}
   main{max-width:520px;margin:0 auto;padding:48px 22px 60px}
@@ -2267,7 +2267,7 @@ function oauthAuthPage(opts: {
   .oauth-err{background:#f6e4de;border:1px solid #dfb7ac;color:#8f2f1e;border-radius:4px;padding:8px 10px;font-size:12px}
   .fine{font-size:11px;color:#64695e;margin-top:18px}
 </style></head><body><main>
-  <div class="brand"><span class="mark"></span> Remona</div>
+  <div class="brand"><img src="/logo.svg" alt="Remona" style="height:24px;width:auto;display:block" /></div>
   <div class="card">
     <div class="kicker">MCP authorization</div>
     <h1>Authorize ${h(opts.clientName)}</h1>

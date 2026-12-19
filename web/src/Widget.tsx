@@ -37,6 +37,26 @@ type ChatMsg = { role: 'user' | 'assistant'; text: string };
 
 type AgentStatus = 'starting' | 'ready' | 'thinking' | 'paused' | 'ended' | 'error';
 
+function BrandMark({ branding }: { branding?: PublicFlow['branding'] }) {
+  if (branding?.logoUrl) {
+    return (
+      <>
+        <img className="od-brand-logo" src={branding.logoUrl} alt="" />
+        <span>{branding.brandName || 'Remona'}</span>
+      </>
+    );
+  }
+  if (branding?.brandName && branding.brandName !== 'Remona') {
+    return (
+      <>
+        <span className="od-logo-dot" />
+        <span>{branding.brandName}</span>
+      </>
+    );
+  }
+  return <img className="od-logo-img" src="/logo.svg" alt="Remona" />;
+}
+
 const LANGUAGES: { code: string; label: string; speech: string }[] = [
   { code: 'en', label: 'English', speech: 'en-US' },
   { code: 'sr', label: 'Srpski', speech: 'sr-RS' },
@@ -1434,7 +1454,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
       <div className="od-page od-error-page" style={brandStyle}>
         <div className="od-glass od-error-card">
           <div className="od-logo">
-            {branding?.logoUrl ? <img className="od-brand-logo" src={branding.logoUrl} alt="" /> : <span className="od-logo-dot" />} {branding?.brandName || 'Remona'}
+            <BrandMark branding={branding} />
           </div>
           <h1>Demo is temporarily unavailable</h1>
           <p>{fatal}</p>
@@ -1475,7 +1495,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         <div className="od-lobby">
           <div className="od-lobby-top">
             <div className="od-logo">
-              {branding?.logoUrl ? <img className="od-brand-logo" src={branding.logoUrl} alt="" /> : <span className="od-logo-dot" />} {branding?.brandName || 'Remona'}
+              <BrandMark branding={branding} />
             </div>
             <LanguageSelect
               value={language}
@@ -1594,7 +1614,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         <div className="od-call">
           <div className="od-call-top">
             <div className="od-logo">
-              {branding?.logoUrl ? <img className="od-brand-logo" src={branding.logoUrl} alt="" /> : <span className="od-logo-dot" />} {branding?.brandName || 'Remona'}
+              <BrandMark branding={branding} />
             </div>
             <div className="od-call-top-right">
               <span className="od-call-title">{flow?.product || flow?.name}</span>
@@ -1886,7 +1906,7 @@ export function Widget({ flowKey }: { flowKey: string }) {
         <div className="od-done">
           <div className="od-done-card od-glass">
             <div className="od-logo">
-              {branding?.logoUrl ? <img className="od-brand-logo" src={branding.logoUrl} alt="" /> : <span className="od-logo-dot" />} {branding?.brandName || 'Remona'}
+              <BrandMark branding={branding} />
             </div>
             <div className="od-done-icon">✓</div>
             <h1>Thanks for watching the demo</h1>
