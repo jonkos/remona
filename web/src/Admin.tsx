@@ -6,6 +6,9 @@ import { Toaster, toast } from 'sonner';
 import {
   Activity,
   AudioLines,
+  Check,
+  ChevronDown,
+  Sparkles,
   ChartNoAxesColumn,
   Code2,
   CreditCard,
@@ -67,6 +70,7 @@ type Flow = {
   sandbox: Sandbox;
   screens: any[];
   screenDrift?: { at: string; results: Array<{ screenId: string; title: string; url: string; status: string; missingHotspots: string[]; hotspotCount: number; titleNow?: string; detail?: string }> };
+  selfHeal?: { enabled?: boolean; autoRepair?: boolean; autoRollback?: boolean; webhookUrl?: string; slack?: boolean; lastRunAt?: string; lastStatus?: string; lastMessage?: string; lastAction?: string; lastHealAt?: string; lastRollbackAt?: string; lastAlertAt?: string; lastAlertOk?: boolean; lastAlertDetail?: string; consecutiveFailures?: number };
   language: string;
   voiceProfileId?: string | null;
   pronunciations?: Array<{ from: string; to: string }>;
@@ -469,6 +473,23 @@ function fmtDuration(s?: number) {
   return m ? `${m}m ${sec}s` : `${sec}s`;
 }
 
+function buyerInitials(name?: string) {
+  const parts = String(name || '').trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return '?';
+  return parts.slice(0, 2).map((part) => part[0]?.toUpperCase() || '').join('');
+}
+
+function buyerStageLabel(stage: string) {
+  if (stage === 'next_step') return 'Next step';
+  return stage ? stage[0].toUpperCase() + stage.slice(1) : 'Question';
+}
+
+function buyerScoreLabel(score: number) {
+  if (score >= 75) return 'Strong buyer confidence';
+  if (score >= 50) return 'Mixed signals';
+  return 'Needs work before launch';
+}
+
 function download(filename: string, content: string, type: string) {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -721,6 +742,11 @@ export function Admin() {
   const [driftBusy, setDriftBusy] = React.useState(false);
   const [driftMessage, setDriftMessage] = React.useState('');
   const [driftResults, setDriftResults] = React.useState<any[]>([]);
+  const [selfHealData, setSelfHealData] = React.useState<any>(null);
+  const [selfHealForm, setSelfHealForm] = React.useState({ enabled: false, autoRepair: true, autoRollback: true, webhookUrl: '', slack: false });
+  const [selfHealBusy, setSelfHealBusy] = React.useState('');
+  const [selfHealMessage, setSelfHealMessage] = React.useState('');
+  const [selfHealReport, setSelfHealReport] = React.useState<any>(null);
   const [evalBusy, setEvalBusy] = React.useState(false);
   const [evalResult, setEvalResult] = React.useState<any>(null);
   const [evalError, setEvalError] = React.useState('');
@@ -729,6 +755,12 @@ export function Admin() {
   const [helpDocTitle, setHelpDocTitle] = React.useState('');
   const [helpDocBusy, setHelpDocBusy] = React.useState('');
   const [helpDocMessage, setHelpDocMessage] = React.useState('');
+  const [buyerPanelData, setBuyerPanelData] = React.useState<any>(null);
+  const [buyerPanelSelected, setBuyerPanelSelected] = React.useState<string[]>([]);
+  const [buyerPanelOpenPersona, setBuyerPanelOpenPersona] = React.useState<string | null>(null);
+  const [buyerPanelIncludeGaps, setBuyerPanelIncludeGaps] = React.useState(false);
+  const [buyerPanelBusy, setBuyerPanelBusy] = React.useState('');
+  const [buyerPanelMessage, setBuyerPanelMessage] = React.useState('');
   const [bookmarkletKey, setBookmarkletKey] = React.useState('');
   const [videoWide, setVideoWide] = React.useState(true);
   const [videoTall, setVideoTall] = React.useState(true);
@@ -1332,6 +1364,77 @@ export function Admin() {
       setHelpDocMessage(String((err as Error)?.message || err));
     } finally {
       setHelpDocBusy('');
+    }
+  };
+
+
+  const loadBuyerPanel = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/buyer-panel`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setBuyerPanelData(data);
+      setBuyerPanelOpenPersona((prev) => prev || data.latest?.personas?.[0]?.personaId || null);
+      setBuyerPanelSelected((prev) => {
+        const ids = (Array.isArray(data.personas) ? data.personas : []).map((persona: any) => persona.id);
+        const kept = prev.filter((id) => ids.includes(id));
+        return kept.length ? kept : ids;
+      });
+    } catch {
+      /* buyer panel is optional */
+    }
+  };
+
+  const startBuyerPanelRun = async () => {
+    if (!editingFlow) return;
+    setBuyerPanelBusy('run');
+    setBuyerPanelMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/buyer-panel/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(buyerPanelSelected.length ? { personaIds: buyerPanelSelected } : {}),
+          useLlm: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.panel) setBuyerPanelData(data.panel);
+      else await loadBuyerPanel(editingFlow.id);
+      const run = data.run;
+      setBuyerPanelOpenPersona(run.personas?.[0]?.personaId || null);
+      setBuyerPanelMessage(`Panel scored ${run.score}/100 with ${run.gaps.length} knowledge gap${run.gaps.length === 1 ? '' : 's'}.`);
+      flash(`Buyer panel scored ${run.score}/100`);
+    } catch (err) {
+      setBuyerPanelMessage(String((err as Error)?.message || err));
+    } finally {
+      setBuyerPanelBusy('');
+    }
+  };
+
+  const applyBuyerPanelQuestions = async () => {
+    const latest = buyerPanelData?.latest;
+    if (!editingFlow || !latest) return;
+    setBuyerPanelBusy('apply');
+    setBuyerPanelMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/buyer-panel/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: latest.id, includeGaps: buyerPanelIncludeGaps }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setForm((prev) => ({ ...prev, goldenQuestionsText: JSON.stringify(data.goldenQuestions || [], null, 2) }));
+      if (data.flow) setEditingFlow(data.flow);
+      setBuyerPanelMessage(`Added ${data.added} golden question${data.added === 1 ? '' : 's'}${data.skipped ? `, skipped ${data.skipped} duplicate${data.skipped === 1 ? '' : 's'}` : ''}. Save the demo to publish them.`);
+      flash(`Added ${data.added} golden question${data.added === 1 ? '' : 's'}`);
+      await reloadFlows();
+    } catch (err) {
+      setBuyerPanelMessage(String((err as Error)?.message || err));
+    } finally {
+      setBuyerPanelBusy('');
     }
   };
 
@@ -2202,17 +2305,26 @@ export function Admin() {
     resetEditorTracking(next);
     setDriftResults(flow.screenDrift?.results || []);
     setDriftMessage('');
+    setSelfHealData(null);
+    setSelfHealReport(null);
+    setSelfHealMessage('');
     setEvalResult(null);
     setEvalError('');
     setHelpDocs([]);
     setHelpDocMessage('');
     setHelpDocTitle('');
+    setBuyerPanelData(null);
+    setBuyerPanelMessage('');
+    setBuyerPanelSelected([]);
+    setBuyerPanelOpenPersona(null);
     setShareLinks([]);
     setKnowledgeUrlsText('');
     setSaveError('');
     setEditorTab('basics');
     setView('editor');
     void loadHelpDocs(flow.id);
+    void loadSelfHeal(flow.id);
+    void loadBuyerPanel(flow.id);
     try {
       const res = await fetch(`/api/flows/${encodeURIComponent(flow.id)}/links`);
       if (res.ok) {
@@ -2929,6 +3041,126 @@ export function Admin() {
       setDriftMessage(String((err as Error)?.message || err));
     } finally {
       setDriftBusy(false);
+    }
+  };
+
+  const loadSelfHeal = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/self-heal`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setSelfHealData(data);
+      const settings = data.selfHeal || {};
+      setSelfHealForm({
+        enabled: Boolean(settings.enabled),
+        autoRepair: settings.autoRepair !== false,
+        autoRollback: settings.autoRollback !== false,
+        webhookUrl: settings.webhookUrl || '',
+        slack: Boolean(settings.slack),
+      });
+    } catch {
+      /* self-heal panel is optional */
+    }
+  };
+
+  const saveSelfHealSettings = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('save');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(selfHealForm),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) setEditingFlow(data.flow);
+      setSelfHealData(data);
+      setSelfHealMessage('Self-heal settings saved.');
+      flash('Self-heal settings saved');
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const runSelfHealNow = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('run');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/run`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deep: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) {
+        setEditingFlow(data.flow);
+        setForm(formFromFlow(data.flow));
+        resetEditorTracking(formFromFlow(data.flow));
+      }
+      setSelfHealReport(data);
+      setSelfHealMessage(data.message || `Self-heal finished: ${data.status}`);
+      flash(data.message || `Self-heal: ${data.status}`);
+      await reloadFlows();
+      await loadSelfHeal(editingFlow.id);
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const captureSelfHealSnapshot = async () => {
+    if (!editingFlow) return;
+    setSelfHealBusy('snapshot');
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/snapshot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'manual snapshot' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setSelfHealData(data);
+      setSelfHealMessage(data.created ? 'Healthy snapshot saved.' : 'Current state already matches the latest snapshot.');
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
+    }
+  };
+
+  const rollbackSelfHeal = async (snapshotId?: string) => {
+    if (!editingFlow) return;
+    setSelfHealBusy(`rollback:${snapshotId || 'latest'}`);
+    setSelfHealMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/self-heal/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(snapshotId ? { snapshotId } : {}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.flow) {
+        setEditingFlow(data.flow);
+        setForm(formFromFlow(data.flow));
+        resetEditorTracking(formFromFlow(data.flow));
+      }
+      setSelfHealData(data);
+      setSelfHealMessage(data.rolledBackTo ? `Restored snapshot ${data.rolledBackTo}.` : 'Rollback complete.');
+      flash('Demo rolled back to a healthy snapshot');
+      await reloadFlows();
+    } catch (err) {
+      setSelfHealMessage(String((err as Error)?.message || err));
+    } finally {
+      setSelfHealBusy('');
     }
   };
 
@@ -5179,6 +5411,258 @@ export function Admin() {
                     )}
                   </div>
 
+                  <section className="bp-shell" aria-labelledby="buyer-panel-title">
+                    <header className="bp-header">
+                      <div className="bp-title-row">
+                        <span className="bp-title-icon"><Sparkles size={16} /></span>
+                        <div>
+                          <div className="bp-eyebrow">AI quality lab</div>
+                          <h3 id="buyer-panel-title">AI Buyer Panel</h3>
+                        </div>
+                      </div>
+                      <p className="bp-subtitle">
+                        Let a panel of synthetic buyers interview this demo from approved knowledge. Score answer quality and persuasion, expose knowledge gaps, and turn findings into golden regression questions.
+                      </p>
+                    </header>
+
+                    <div className="bp-setup">
+                      <div className="bp-setup-head">
+                        <span className="bp-step-label">1</span>
+                        <div>
+                          <strong>Choose your buyers</strong>
+                          <small>{buyerPanelSelected.length} of {buyerPanelData?.personas?.length || 0} selected</small>
+                        </div>
+                      </div>
+                      {buyerPanelData?.personas?.length > 0 ? (
+                        <div className="bp-persona-grid" aria-label="Buyer personas">
+                          {buyerPanelData.personas.map((persona: any) => (
+                            <label
+                              key={persona.id}
+                              className={`bp-persona-card ${buyerPanelSelected.includes(persona.id) ? 'is-selected' : ''}`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={buyerPanelSelected.includes(persona.id)}
+                                onChange={(e) =>
+                                  setBuyerPanelSelected((prev) =>
+                                    e.target.checked ? [...new Set([...prev, persona.id])] : prev.filter((id) => id !== persona.id)
+                                  )
+                                }
+                              />
+                              <span className="bp-avatar">{buyerInitials(persona.buyerName)}</span>
+                              <span className="bp-persona-copy">
+                                <strong>{persona.label}</strong>
+                                <small>{persona.buyerName} · {persona.role}</small>
+                              </span>
+                              <span className="bp-check-mark"><Check size={12} /></span>
+                            </label>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="bp-empty-small">Save and open a demo to load buyer personas.</div>
+                      )}
+                    </div>
+
+                    <div className="bp-action-row">
+                      <button
+                        type="button"
+                        className="dash-btn primary"
+                        onClick={() => void startBuyerPanelRun()}
+                        disabled={!editingFlow || buyerPanelBusy === 'run' || buyerPanelSelected.length === 0}
+                      >
+                        <Sparkles size={14} />
+                        {buyerPanelBusy === 'run' ? 'Interviewing buyers…' : 'Run buyer panel'}
+                      </button>
+                      {buyerPanelData?.latest && (
+                        <span className="bp-last-run">
+                          Last run {fmtDate(buyerPanelData.latest.createdAt)} · {buyerPanelData.latest.mode === 'llm' ? 'LLM personas' : 'Heuristic personas'}
+                        </span>
+                      )}
+                      {!editingFlow && <span className="bp-last-run">Save the demo first to run the panel.</span>}
+                    </div>
+                    {buyerPanelMessage && <div className="bp-notice">{buyerPanelMessage}</div>}
+
+                    {buyerPanelData?.latest && (
+                      <div className="bp-dashboard">
+                        <div className="bp-hero">
+                          <div
+                            className="bp-score-ring"
+                            style={{ '--bp-score': `${buyerPanelData.latest.score}%` } as React.CSSProperties}
+                            aria-label={`Panel score ${buyerPanelData.latest.score} out of 100`}
+                          >
+                            <div className="bp-score-inner">
+                              <strong>{buyerPanelData.latest.score}</strong>
+                              <span>/100</span>
+                            </div>
+                          </div>
+                          <div className="bp-hero-copy">
+                            <div className="bp-eyebrow">Panel verdict</div>
+                            <h4>{buyerScoreLabel(buyerPanelData.latest.score)}</h4>
+                            <p>{buyerPanelData.latest.summary}</p>
+                            <div className="bp-meta-row">
+                              <span>{buyerPanelData.latest.personas.length} buyer{buyerPanelData.latest.personas.length === 1 ? '' : 's'}</span>
+                              <span>{buyerPanelData.latest.gaps.length} gap{buyerPanelData.latest.gaps.length === 1 ? '' : 's'}</span>
+                              <span>{buyerPanelData.latest.suggestedQuestions.length} suggested question{buyerPanelData.latest.suggestedQuestions.length === 1 ? '' : 's'}</span>
+                            </div>
+                          </div>
+                          <div className="bp-metrics">
+                            <div className="bp-metric">
+                              <div className="bp-metric-head"><span>Persuasion</span><strong>{buyerPanelData.latest.persuasionScore}</strong></div>
+                              <div className="bp-meter"><span style={{ width: `${buyerPanelData.latest.persuasionScore}%` }} /></div>
+                            </div>
+                            <div className="bp-metric">
+                              <div className="bp-metric-head"><span>Answer quality</span><strong>{buyerPanelData.latest.answerScore}</strong></div>
+                              <div className="bp-meter"><span style={{ width: `${buyerPanelData.latest.answerScore}%` }} /></div>
+                            </div>
+                            <div className="bp-metric">
+                              <div className="bp-metric-head"><span>Knowledge gaps</span><strong>{buyerPanelData.latest.gaps.length}</strong></div>
+                              <div className="bp-metric-note">
+                                {buyerPanelData.latest.gaps.length === 0 ? 'Approved knowledge covers every buyer question.' : 'Add facts or assert missing topics in golden evals.'}
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="bp-workspace">
+                          <section className="bp-conversations">
+                            <div className="bp-section-head">
+                              <div>
+                                <div className="bp-eyebrow">Interview transcripts</div>
+                                <h4>Buyer conversations</h4>
+                              </div>
+                              <span className="bp-count">{buyerPanelData.latest.personas.length} buyers</span>
+                            </div>
+                            <div className="bp-persona-list">
+                              {(buyerPanelData.latest.personas || []).map((persona: any) => {
+                                const isOpen = buyerPanelOpenPersona === persona.personaId;
+                                return (
+                                  <article className={`bp-persona-result ${isOpen ? 'is-open' : ''}`} key={persona.personaId}>
+                                    <button
+                                      type="button"
+                                      className="bp-persona-toggle"
+                                      onClick={() => setBuyerPanelOpenPersona(isOpen ? null : persona.personaId)}
+                                      aria-expanded={isOpen}
+                                    >
+                                      <span className="bp-avatar">{buyerInitials(persona.buyerName)}</span>
+                                      <span className="bp-persona-heading">
+                                        <strong>{persona.label}</strong>
+                                        <small>{persona.buyerName} · {persona.role}</small>
+                                      </span>
+                                      <span className="bp-persona-score">
+                                        <span className="bp-meter"><span style={{ width: `${persona.persuasionScore}%` }} /></span>
+                                        <strong>{persona.persuasionScore}</strong>
+                                      </span>
+                                      <span className={`bp-verdict is-${persona.verdict}`}>{persona.verdict}</span>
+                                      <ChevronDown size={16} className="bp-chevron" />
+                                    </button>
+                                    {isOpen && (
+                                      <div className="bp-conversation">
+                                        {(persona.turns || []).map((turn: any, index: number) => (
+                                          <div className={`bp-exchange ${turn.answered ? '' : 'is-gap'}`} key={index}>
+                                            <div className="bp-bubble bp-bubble-buyer">
+                                              <span className="bp-bubble-meta">{persona.buyerName} · {buyerStageLabel(turn.stage)}</span>
+                                              <p>{turn.question}</p>
+                                            </div>
+                                            <div className={`bp-bubble bp-bubble-demo ${turn.answered ? '' : 'is-gap'}`}>
+                                              <span className="bp-bubble-meta">
+                                                {turn.answered ? 'Remona' : 'Missing from approved knowledge'}
+                                                {turn.score ? ` · ${turn.score}%` : ''}
+                                              </span>
+                                              <p>{turn.answered ? turn.answer : "I couldn't find this in the approved documentation yet."}</p>
+                                              {!turn.answered && (turn.missingKeywords || []).length > 0 && (
+                                                <div className="bp-missing">
+                                                  Missing topics: {(turn.missingKeywords || []).slice(0, 5).join(', ')}
+                                                </div>
+                                              )}
+                                            </div>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </article>
+                                );
+                              })}
+                            </div>
+                          </section>
+
+                          <aside className="bp-side">
+                            <section className="bp-side-card">
+                              <div className="bp-section-head">
+                                <div>
+                                  <div className="bp-eyebrow">Priority</div>
+                                  <h4>Knowledge gaps</h4>
+                                </div>
+                                <span className={`bp-count ${buyerPanelData.latest.gaps.length ? 'is-warn' : 'is-ok'}`}>{buyerPanelData.latest.gaps.length}</span>
+                              </div>
+                              {buyerPanelData.latest.gaps.length === 0 ? (
+                                <div className="bp-success">
+                                  <span className="bp-success-icon"><Check size={14} /></span>
+                                  <div>
+                                    <strong>Knowledge looks complete</strong>
+                                    <small>Every buyer question matched approved knowledge.</small>
+                                  </div>
+                                </div>
+                              ) : (
+                                <div className="bp-gap-list">
+                                  {buyerPanelData.latest.gaps.map((gap: any, index: number) => (
+                                    <article className="bp-gap-item" key={index}>
+                                      <div className="bp-gap-head">
+                                        <span className="bp-avatar sm">{buyerInitials(gap.personaLabel)}</span>
+                                        <span>{gap.personaLabel}</span>
+                                      </div>
+                                      <p>{gap.question}</p>
+                                      <small>{gap.reason}</small>
+                                    </article>
+                                  ))}
+                                </div>
+                              )}
+                            </section>
+
+                            <section className="bp-side-card">
+                              <div className="bp-section-head">
+                                <div>
+                                  <div className="bp-eyebrow">Regression evals</div>
+                                  <h4>Suggested golden questions</h4>
+                                </div>
+                                <span className="bp-count">{buyerPanelData.latest.suggestedQuestions.length}</span>
+                              </div>
+                              {buyerPanelData.latest.suggestedQuestions.length === 0 ? (
+                                <div className="bp-empty-small">No suggested questions for this run.</div>
+                              ) : (
+                                <div className="bp-suggest-list">
+                                  {buyerPanelData.latest.suggestedQuestions.map((question: any, index: number) => (
+                                    <div className="bp-suggest-item" key={index}>
+                                      <span className={`bp-kind is-${question.kind}`}>{question.kind === 'gap' ? 'Gap' : 'Regression'}</span>
+                                      <span>{question.question}</span>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                              <div className="bp-apply-row">
+                                <label className="bp-switch-row">
+                                  <input
+                                    type="checkbox"
+                                    checked={buyerPanelIncludeGaps}
+                                    onChange={(e) => setBuyerPanelIncludeGaps(e.target.checked)}
+                                  />
+                                  <span>Include gap assertions</span>
+                                </label>
+                                <button
+                                  type="button"
+                                  className="dash-btn primary sm"
+                                  onClick={() => void applyBuyerPanelQuestions()}
+                                  disabled={buyerPanelBusy === 'apply' || buyerPanelData.latest.suggestedQuestions.length === 0}
+                                >
+                                  {buyerPanelBusy === 'apply' ? 'Adding…' : 'Add to golden evals'}
+                                </button>
+                              </div>
+                            </section>
+                          </aside>
+                        </div>
+                      </div>
+                    )}
+                  </section>
+
                   <div className="dash-inline-panel">
                     <div className="dash-inline-title">Qualifying questions (optional)</div>
                     <div className="dash-grid3">
@@ -5580,6 +6064,118 @@ export function Admin() {
                       ))}
                     </div>
                   )}
+                  <section className="dash-inline-panel self-heal-panel" style={{ marginTop: 14 }}>
+                    <div className="self-heal-head">
+                      <div className="dash-inline-title">Self-healing demo</div>
+                      {selfHealData?.selfHeal?.lastStatus && (
+                        <span className={`dash-badge subtle ${selfHealData.selfHeal.lastStatus === 'healthy' ? 'ok' : selfHealData.selfHeal.lastStatus === 'healed' ? 'ok' : selfHealData.selfHeal.lastStatus === 'broken' ? 'fail' : 'warn'}`}>
+                          {String(selfHealData.selfHeal.lastStatus).replace('_', ' ')}
+                        </span>
+                      )}
+                    </div>
+                    <p className="dash-muted small">
+                      Periodic synthetic checks detect broken screens and hotspots, apply safe configuration fixes, re-record changed mapped screens, save healthy snapshots and roll back when a repair fails. Failures alert the optional webhook and Slack.
+                    </p>
+                    <div className="self-heal-toggles">
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.enabled} onChange={(e) => setSelfHealForm({ ...selfHealForm, enabled: e.target.checked })} />
+                        <span>Enable scheduled monitoring</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.autoRepair} onChange={(e) => setSelfHealForm({ ...selfHealForm, autoRepair: e.target.checked })} />
+                        <span>Auto re-record broken screens</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.autoRollback} onChange={(e) => setSelfHealForm({ ...selfHealForm, autoRollback: e.target.checked })} />
+                        <span>Rollback on failed repair</span>
+                      </label>
+                      <label className="dash-field checkbox">
+                        <input type="checkbox" checked={selfHealForm.slack} onChange={(e) => setSelfHealForm({ ...selfHealForm, slack: e.target.checked })} />
+                        <span>Slack alerts</span>
+                      </label>
+                    </div>
+                    <label className="dash-field">
+                      <span>Alert webhook URL (optional)</span>
+                      <input
+                        type="url"
+                        value={selfHealForm.webhookUrl}
+                        onChange={(e) => setSelfHealForm({ ...selfHealForm, webhookUrl: e.target.value })}
+                        placeholder="https://hooks.example.com/remona-self-heal"
+                      />
+                    </label>
+                    <div className="dash-rec-actions">
+                      <button type="button" className="dash-btn primary sm" onClick={() => void saveSelfHealSettings()} disabled={!editingFlow || selfHealBusy === 'save'}>
+                        {selfHealBusy === 'save' ? 'Saving…' : 'Save self-heal settings'}
+                      </button>
+                      <button type="button" className="dash-btn sm" onClick={() => void runSelfHealNow()} disabled={!editingFlow || selfHealBusy === 'run' || (form.screens || []).length === 0}>
+                        {selfHealBusy === 'run' ? 'Healing…' : 'Run self-heal now'}
+                      </button>
+                      <button type="button" className="dash-btn sm" onClick={() => void captureSelfHealSnapshot()} disabled={!editingFlow || selfHealBusy === 'snapshot'}>
+                        {selfHealBusy === 'snapshot' ? 'Saving…' : 'Save healthy snapshot'}
+                      </button>
+                      {(selfHealData?.snapshots || []).length > 0 && (
+                        <button
+                          type="button"
+                          className="dash-btn sm"
+                          onClick={() => void rollbackSelfHeal()}
+                          disabled={Boolean(selfHealBusy)}
+                        >
+                          {selfHealBusy === 'rollback:latest' ? 'Rolling back…' : 'Rollback latest'}
+                        </button>
+                      )}
+                      {!editingFlow && <span className="dash-muted small">Save the demo first to enable self-healing.</span>}
+                    </div>
+                    {selfHealMessage && <div className="dash-muted small">{selfHealMessage}</div>}
+                    {selfHealData?.selfHeal?.lastMessage && (
+                      <div className="dash-muted small">
+                        Last run {fmtDate(selfHealData.selfHeal.lastRunAt)}: {selfHealData.selfHeal.lastMessage}
+                        {selfHealData.selfHeal.consecutiveFailures ? ` · ${selfHealData.selfHeal.consecutiveFailures} consecutive failure(s)` : ''}
+                        {selfHealData.selfHeal.lastAlertAt ? ` · alert ${selfHealData.selfHeal.lastAlertOk ? 'sent' : 'failed'} ${fmtDate(selfHealData.selfHeal.lastAlertAt)}` : ''}
+                      </div>
+                    )}
+                    {selfHealReport && (
+                      <div className="self-heal-result">
+                        <div className="self-heal-summary">
+                          <span className={`dash-badge subtle ${selfHealReport.status === 'healthy' || selfHealReport.status === 'healed' ? 'ok' : 'warn'}`}>
+                            {String(selfHealReport.status).replace('_', ' ')}
+                          </span>
+                          {selfHealReport.report?.health && (
+                            <span className="dash-badge subtle">Health {selfHealReport.report.health.score}/100 · {selfHealReport.report.health.grade}</span>
+                          )}
+                          {(selfHealReport.actions || []).map((action: string, index: number) => (
+                            <span key={index} className="dash-badge subtle">{action}</span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {(selfHealData?.snapshots || []).length > 0 && (
+                      <div className="self-heal-snapshots">
+                        <div className="dash-inline-title">Healthy snapshots ({selfHealData.snapshots.length})</div>
+                        <ul>
+                          {selfHealData.snapshots.map((snapshot: any) => (
+                            <li key={snapshot.id}>
+                              <div>
+                                <strong>{snapshot.reason}</strong>
+                                <div className="dash-muted small">
+                                  {fmtDate(snapshot.createdAt)}
+                                  {snapshot.healthScore !== undefined ? ` · health ${snapshot.healthScore}${snapshot.healthGrade ? ` (${snapshot.healthGrade})` : ''}` : ''}
+                                  {` · ${snapshot.screens} screen${snapshot.screens === 1 ? '' : 's'}`}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void rollbackSelfHeal(snapshot.id)}
+                                disabled={Boolean(selfHealBusy)}
+                              >
+                                {selfHealBusy === `rollback:${snapshot.id}` ? 'Restoring…' : 'Restore'}
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </section>
                 </>
               )}
 

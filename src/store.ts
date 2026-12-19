@@ -52,6 +52,9 @@ import type {
   MarketplaceReview,
   MarketplaceCollection,
   HelpDoc,
+  FlowSelfHeal,
+  FlowSnapshot,
+  BuyerPanelRun,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
@@ -83,6 +86,8 @@ type Db = {
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
   helpDocs: HelpDoc[];
+  flowSnapshots: FlowSnapshot[];
+  buyerPanelRuns: BuyerPanelRun[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -135,6 +140,8 @@ const COLLECTION_KEYS: Record<string, string> = {
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
   helpDocs: 'id',
+  flowSnapshots: 'id',
+  buyerPanelRuns: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -1088,6 +1095,34 @@ export function normalizeHelpDoc(raw: any): HelpDoc | null {
   };
 }
 
+function normalizeSelfHeal(raw: any): FlowSelfHeal | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: FlowSelfHeal = {};
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  if (raw.autoRepair !== undefined) out.autoRepair = Boolean(raw.autoRepair);
+  if (raw.autoRollback !== undefined) out.autoRollback = Boolean(raw.autoRollback);
+  if (raw.webhookUrl !== undefined) {
+    const value = String(raw.webhookUrl || '').trim().slice(0, 500);
+    if (value && /^https?:\/\//i.test(value)) out.webhookUrl = value;
+  }
+  if (raw.slack !== undefined) out.slack = Boolean(raw.slack);
+  if (raw.lastRunAt) out.lastRunAt = String(raw.lastRunAt);
+  if (['healthy', 'degraded', 'healed', 'rolled_back', 'broken'].includes(raw.lastStatus)) {
+    out.lastStatus = raw.lastStatus as FlowSelfHeal['lastStatus'];
+  }
+  if (raw.lastMessage) out.lastMessage = String(raw.lastMessage).slice(0, 600);
+  if (raw.lastAction) out.lastAction = String(raw.lastAction).slice(0, 300);
+  if (raw.lastHealAt) out.lastHealAt = String(raw.lastHealAt);
+  if (raw.lastRollbackAt) out.lastRollbackAt = String(raw.lastRollbackAt);
+  if (raw.lastAlertAt) out.lastAlertAt = String(raw.lastAlertAt);
+  if (raw.lastAlertOk !== undefined) out.lastAlertOk = Boolean(raw.lastAlertOk);
+  if (raw.lastAlertDetail) out.lastAlertDetail = String(raw.lastAlertDetail).slice(0, 400);
+  if (raw.consecutiveFailures !== undefined) {
+    out.consecutiveFailures = Math.max(0, Math.round(Number(raw.consecutiveFailures) || 0));
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function normalizeFlow(raw: Partial<Flow> & { id: string; name?: string; targetUrl?: string }): Flow {
   const id = raw.id;
   const name = raw.name || 'Product demo';
@@ -1471,6 +1506,40 @@ function load(): Db {
       : [],
     helpDocs: Array.isArray(loaded?.helpDocs)
       ? (loaded!.helpDocs as any[]).map((doc) => normalizeHelpDoc(doc)).filter((doc): doc is HelpDoc => Boolean(doc))
+      : [],
+    flowSnapshots: Array.isArray(loaded?.flowSnapshots)
+      ? (loaded!.flowSnapshots as any[])
+          .filter((snapshot) => snapshot && snapshot.id && snapshot.flowId)
+          .map((snapshot) => ({
+            id: String(snapshot.id),
+            flowId: String(snapshot.flowId),
+            teamId: String(snapshot.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(snapshot.createdAt || now()),
+            reason: String(snapshot.reason || 'healthy snapshot').slice(0, 200),
+            ...(snapshot.healthScore !== undefined ? { healthScore: Number(snapshot.healthScore) || 0 } : {}),
+            ...(snapshot.healthGrade ? { healthGrade: String(snapshot.healthGrade).slice(0, 4) } : {}),
+            data: snapshot.data && typeof snapshot.data === 'object' ? snapshot.data : {},
+          })) as FlowSnapshot[]
+      : [],
+    buyerPanelRuns: Array.isArray(loaded?.buyerPanelRuns)
+      ? (loaded!.buyerPanelRuns as any[])
+          .filter((run) => run && run.id && run.flowId)
+          .map((run) => ({
+            ...run,
+            id: String(run.id),
+            flowId: String(run.flowId),
+            teamId: String(run.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(run.createdAt || now()),
+            mode: run.mode === 'llm' ? 'llm' : 'heuristic',
+            personaIds: Array.isArray(run.personaIds) ? run.personaIds.map((id: any) => String(id)) : [],
+            personas: Array.isArray(run.personas) ? run.personas : [],
+            score: Number(run.score) || 0,
+            answerScore: Number(run.answerScore) || 0,
+            persuasionScore: Number(run.persuasionScore) || 0,
+            gaps: Array.isArray(run.gaps) ? run.gaps : [],
+            suggestedQuestions: Array.isArray(run.suggestedQuestions) ? run.suggestedQuestions : [],
+            summary: String(run.summary || ''),
+          })) as BuyerPanelRun[]
       : [],
     oauthClients: Array.isArray(loaded?.oauthClients)
       ? (loaded!.oauthClients as any[]).filter((c) => c && c.id).map((c) => ({
@@ -3466,6 +3535,115 @@ export function incrementHelpDocViews(id: string): HelpDoc | undefined {
   doc.updatedAt = doc.updatedAt;
   save();
   return doc;
+}
+
+/* ---------------- self-heal snapshots ---------------- */
+
+const SNAPSHOT_FIELDS = [
+  'name',
+  'product',
+  'goal',
+  'opening',
+  'headline',
+  'targetUrl',
+  'allowedOrigins',
+  'knowledge',
+  'screens',
+  'steps',
+  'branches',
+  'links',
+  'sandbox',
+  'maxMinutes',
+  'maxSessionsPerDay',
+  'language',
+  'goldenQuestions',
+] as const;
+
+function snapshotFlowData(flow: Flow): Partial<Flow> {
+  const data: Partial<Flow> = {};
+  const source = flow as any;
+  for (const field of SNAPSHOT_FIELDS) {
+    if (source[field] !== undefined) (data as any)[field] = JSON.parse(JSON.stringify(source[field]));
+  }
+  return data;
+}
+
+export function captureFlowSnapshot(
+  flow: Flow,
+  reason = 'healthy snapshot',
+  health?: { score?: number; grade?: string }
+): { snapshot: FlowSnapshot; created: boolean } {
+  const d = load();
+  const data = snapshotFlowData(flow);
+  const latest = [...d.flowSnapshots]
+    .filter((snapshot) => snapshot.flowId === flow.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  if (latest && JSON.stringify(latest.data) === JSON.stringify(data)) {
+    return { snapshot: latest, created: false };
+  }
+  const snapshot: FlowSnapshot = {
+    id: randomUUID().slice(0, 12),
+    flowId: flow.id,
+    teamId: flow.teamId,
+    createdAt: now(),
+    reason: String(reason || 'healthy snapshot').slice(0, 200),
+    ...(health?.score !== undefined ? { healthScore: health.score } : {}),
+    ...(health?.grade ? { healthGrade: health.grade } : {}),
+    data,
+  };
+  d.flowSnapshots.push(snapshot);
+  const related = d.flowSnapshots
+    .filter((item) => item.flowId === flow.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const keep = new Set(related.slice(0, 3).map((item) => item.id));
+  d.flowSnapshots = d.flowSnapshots.filter((item) => item.flowId !== flow.id || keep.has(item.id));
+  save();
+  return { snapshot, created: true };
+}
+
+export function listFlowSnapshots(flowId: string, teamId?: string, limit = 10): FlowSnapshot[] {
+  return load()
+    .flowSnapshots.filter((snapshot) => snapshot.flowId === flowId && (!teamId || snapshot.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(20, limit)));
+}
+
+export function getFlowSnapshot(id: string, flowId?: string, teamId?: string): FlowSnapshot | undefined {
+  const snapshot = load().flowSnapshots.find((item) => item.id === id);
+  if (!snapshot) return undefined;
+  if (flowId && snapshot.flowId !== flowId) return undefined;
+  if (teamId && snapshot.teamId !== teamId) return undefined;
+  return snapshot;
+}
+
+export function restoreFlowSnapshot(flowId: string, snapshotId: string, teamId?: string): Flow | undefined {
+  const snapshot = getFlowSnapshot(snapshotId, flowId, teamId);
+  if (!snapshot) return undefined;
+  return updateFlow(flowId, snapshot.data, teamId);
+}
+
+/* ---------------- AI buyer panel runs ---------------- */
+
+export function addBuyerPanelRun(run: BuyerPanelRun): BuyerPanelRun {
+  const d = load();
+  d.buyerPanelRuns.push(run);
+  if (d.buyerPanelRuns.length > 2000) d.buyerPanelRuns = d.buyerPanelRuns.slice(-2000);
+  save();
+  return run;
+}
+
+export function getBuyerPanelRun(id: string, flowId?: string): BuyerPanelRun | undefined {
+  const run = load().buyerPanelRuns.find((item) => item.id === id);
+  if (!run) return undefined;
+  if (flowId && run.flowId !== flowId) return undefined;
+  return run;
+}
+
+export function listBuyerPanelRuns(flowId: string, teamId?: string, limit = 10): BuyerPanelRun[] {
+  return load()
+    .buyerPanelRuns.filter((run) => run.flowId === flowId && (!teamId || run.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(50, limit)));
 }
 
 /* ---------------- MCP OAuth 2.0 ---------------- */

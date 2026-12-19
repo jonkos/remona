@@ -108,6 +108,8 @@ export const config = {
   followupIntervalMs: Math.max(1000, Number(process.env.FOLLOWUP_INTERVAL_MS || 60_000)),
   /** How often the scheduler checks due workspace reports (REMONA_REPORT_INTERVAL_MS, default 5 min). */
   reportIntervalMs: Math.max(1000, Number(process.env.REMONA_REPORT_INTERVAL_MS || 5 * 60_000)),
+  /** Scheduled self-heal synthetic monitoring tick (enabled flows only). */
+  selfHealIntervalMs: Math.max(1000, Number(process.env.REMONA_SELF_HEAL_INTERVAL_MS || 5 * 60_000)),
   /** Deployment region label used in residency/compliance reports (REMONA_DATA_REGION). */
   dataRegion: String(process.env.REMONA_DATA_REGION || process.env.DATA_REGION || 'self-hosted').trim().slice(0, 60) || 'self-hosted',
   /** SCIM 2.0 bearer token; empty disables SCIM provisioning. */
