@@ -52,6 +52,7 @@ import {
 import { normalizeLeadRouting, routeLead } from './routing.js';
 import { ALL_ROLES, ROLE_DESCRIPTIONS, invitableRole, isReadOnlyRole, isStaffRole, normalizeRole } from './roles.js';
 import { linkExpired, signedShareLinkUrl, verifyShareLinkSignature } from './signed-links.js';
+import { buildHandoffBrief, deliverHandoff, handoffDestinations } from './handoff.js';
 import * as store from './store.js';
 import {
   applyPronunciations,
@@ -272,7 +273,7 @@ function isPublicApi(req: any): boolean {
   if (url.startsWith('/api/track/')) return true;
   if (url.startsWith('/audio/') || url.startsWith('/images/') || url.startsWith('/.well-known/')) return true;
   if (url === '/mcp') return true;
-  if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(lead|rating|answers|visitor)$/.test(url)) return true;
+  if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(lead|rating|answers|visitor|handoff)$/.test(url)) return true;
   return false;
 }
 
@@ -5832,18 +5833,112 @@ app.post('/api/sessions/:id/visitor', async (req, reply) => {
   return { ok: true };
 });
 
+function handoffSettingsView(team: Team | undefined) {
+  const s = team?.handoff || {};
+  return {
+    enabled: s.enabled !== false,
+    bookingUrl: s.bookingUrl || '',
+    meetingUrl: s.meetingUrl || '',
+    slackWebhookUrl: s.slackWebhookUrl || '',
+    teamsWebhookUrl: s.teamsWebhookUrl || '',
+    webhookUrl: s.webhookUrl || '',
+    timezone: s.timezone || 'UTC',
+    ownerName: s.ownerName || '',
+    ownerEmail: s.ownerEmail || '',
+  };
+}
+
+function handoffSettingsPayload(req: any, team: Team | undefined) {
+  return {
+    settings: handoffSettingsView(team),
+    destinations: handoffDestinations(team?.handoff),
+    defaults: {
+      slack: Boolean(config.slackWebhookUrl),
+      publicUrl: baseFor(req),
+    },
+  };
+}
+
+function handoffSessionPayload(session: Session) {
+  return { ...signSession(session), intelligence: sessionIntelligence(session) };
+}
+
+async function runHandoffNotification(req: any, sessionId: string) {
+  const session = store.getSession(sessionId);
+  if (!session) return null;
+  const flow = store.getFlow(session.flowId);
+  if (!flow) return null;
+  const team = store.getTeam(session.teamId);
+  const settings = team?.handoff || {};
+  const base = baseFor(req);
+  const brief = await buildHandoffBrief(session, flow, settings, { baseUrl: base });
+  const withBrief = store.setSessionHandoffBrief(session.id, brief) || session;
+  const deliveries = await deliverHandoff(withBrief, flow, brief, settings, {
+    baseUrl: base,
+    demoUrl: `${base}/d/${flow.slug || flow.token}`,
+    meetingHostUrl: brief.meetingUrl,
+  });
+  store.addSessionHandoffDeliveries(session.id, deliveries);
+  const finalSession = store.getSession(session.id) || withBrief;
+  return { session: finalSession, handoff: finalSession.handoff || null, brief, deliveries };
+}
+
 app.post('/api/sessions/:id/handoff', async (req, reply) => {
   const session = store.getSession(String((req.params as any).id));
   if (!session) return reply.code(404).send({ error: 'session not found' });
   const body = (req.body || {}) as any;
   const updated = store.requestSessionHandoff(session.id, body.reason ? String(body.reason) : 'visitor_clicked');
   const flow = store.getFlow(session.flowId);
-  let delivery = null;
-  if (flow && slackConfigured()) {
-    delivery = await postSlack(`Human handoff requested on ${flow.name}${session.visitor?.email || session.lead?.email ? ` — ${session.visitor?.email || session.lead?.email}` : ''}`);
-    if (delivery) store.addCrmDelivery(session.id, delivery);
-  }
-  return { ok: true, handoff: updated?.handoff || null, ctaUrl: flow?.ctaUrl || null };
+  if (!flow) return { ok: true, handoff: updated?.handoff || null, ctaUrl: null };
+  const result = await runHandoffNotification(req, session.id);
+  return {
+    ok: true,
+    handoff: result?.handoff || updated?.handoff || null,
+    brief: result?.brief || null,
+    deliveries: result?.deliveries || [],
+    ctaUrl: flow.ctaUrl || result?.brief?.bookingUrl || null,
+    bookingUrl: result?.brief?.bookingUrl || null,
+  };
+});
+
+app.get('/api/sessions/:id/handoff', async (req, reply) => {
+  const owned = teamSession(req, String((req.params as any).id));
+  if (!owned) return reply.code(404).send({ error: 'session not found' });
+  const team = store.getTeam(owned.session.teamId);
+  return {
+    handoff: owned.session.handoff || null,
+    destinations: handoffDestinations(team?.handoff),
+  };
+});
+
+app.post('/api/sessions/:id/handoff/notify', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const owned = teamSession(req, String((req.params as any).id));
+  if (!owned) return reply.code(404).send({ error: 'session not found' });
+  const result = await runHandoffNotification(req, owned.session.id);
+  if (!result) return reply.code(404).send({ error: 'demo not found' });
+  audit(req, 'handoff.notified', `${owned.flow.name}: ${result.brief.visitor.email || result.brief.visitor.name || owned.session.id}`);
+  return {
+    ok: true,
+    handoff: result.handoff,
+    brief: result.brief,
+    deliveries: result.deliveries,
+    session: handoffSessionPayload(result.session),
+  };
+});
+
+app.post('/api/sessions/:id/handoff/resolve', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const owned = teamSession(req, String((req.params as any).id));
+  if (!owned) return reply.code(404).send({ error: 'session not found' });
+  const updated = store.resolveSessionHandoff(owned.session.id);
+  if (!updated) return reply.code(409).send({ error: 'This session has no handoff request to resolve.' });
+  audit(req, 'handoff.resolved', `${owned.flow.name}: ${updated.handoff?.brief?.visitor.email || owned.session.id}`);
+  return {
+    ok: true,
+    handoff: updated.handoff || null,
+    session: handoffSessionPayload(updated),
+  };
 });
 
 app.post('/api/sessions/:id/rating', async (req, reply) => {
@@ -6195,6 +6290,61 @@ app.delete('/api/links/:id', async (req, reply) => {
   const link = store.listShareLinks(undefined, teamIdFor(req)).find((l) => l.id === String((req.params as any).id));
   const ok = store.deleteShareLink(String((req.params as any).id), teamIdFor(req));
   return ok ? { ok: true } : reply.code(404).send({ error: 'link not found' });
+});
+
+app.get('/api/handoff/settings', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  return handoffSettingsPayload(req, team);
+});
+
+app.patch('/api/handoff/settings', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const next: Record<string, any> = { ...(team.handoff || {}) };
+  if (body.enabled !== undefined) next.enabled = Boolean(body.enabled);
+  for (const key of ['bookingUrl', 'meetingUrl', 'slackWebhookUrl', 'teamsWebhookUrl', 'webhookUrl'] as const) {
+    if (body[key] === undefined) continue;
+    const value = String(body[key] || '').trim();
+    if (value && !/^https?:\/\//i.test(value)) return bad(reply, `${key} must start with http:// or https://.`);
+    if (value) next[key] = value;
+    else delete next[key];
+  }
+  if (body.timezone !== undefined) {
+    const value = String(body.timezone || '').trim();
+    if (value) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
+      } catch {
+        return bad(reply, 'timezone must be a valid IANA timezone such as UTC or Europe/Belgrade.');
+      }
+      next.timezone = value;
+    } else {
+      delete next.timezone;
+    }
+  }
+  if (body.ownerName !== undefined) {
+    const value = String(body.ownerName || '').trim();
+    if (value) next.ownerName = value;
+    else delete next.ownerName;
+  }
+  if (body.ownerEmail !== undefined) {
+    const value = String(body.ownerEmail || '').trim();
+    if (value && !value.includes('@')) return bad(reply, 'ownerEmail must be a valid email address.');
+    if (value) next.ownerEmail = value;
+    else delete next.ownerEmail;
+  }
+  // Store normalization treats a missing field as "keep existing"; empty strings explicitly clear it.
+  for (const key of ['bookingUrl', 'meetingUrl', 'slackWebhookUrl', 'teamsWebhookUrl', 'webhookUrl', 'timezone', 'ownerName', 'ownerEmail'] as const) {
+    if (next[key] === undefined) next[key] = '';
+  }
+  const updated = store.updateTeam(team.id, { handoff: next });
+  if (!updated) return reply.code(404).send({ error: 'team not found' });
+  audit(req, 'handoff.settings_updated', `enabled=${updated.handoff?.enabled !== false} · ${handoffDestinations(updated.handoff).any ? 'destinations configured' : 'no destinations'}`);
+  return handoffSettingsPayload(req, updated);
 });
 
 app.get('/api/oauth/tokens', async (req, reply) => {

@@ -14,6 +14,8 @@ import type {
   CrmDelivery,
   FlowForkSource,
   FlowMarketplace,
+  HandoffBrief,
+  HandoffSettings,
   GoldenQuestion,
   CustomDomain,
   EmailDraft,
@@ -496,6 +498,43 @@ function normalizeMeetingBotActions(raw: any): MeetingBotActions | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function validIanaTimezone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeHandoffSettings(raw: any, existing?: HandoffSettings): HandoffSettings | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return existing;
+  const out: HandoffSettings = { ...(existing || {}) };
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  for (const key of ['bookingUrl', 'meetingUrl', 'slackWebhookUrl', 'teamsWebhookUrl', 'webhookUrl'] as const) {
+    if (raw[key] === undefined) continue;
+    const value = String(raw[key] || '').trim().slice(0, 1000);
+    if (value && /^https?:\/\//i.test(value)) out[key] = value;
+    else delete out[key];
+  }
+  if (raw.timezone !== undefined) {
+    const value = String(raw.timezone || '').trim().slice(0, 80);
+    if (value && validIanaTimezone(value)) out.timezone = value;
+    else delete out.timezone;
+  }
+  if (raw.ownerName !== undefined) {
+    const value = String(raw.ownerName || '').trim().slice(0, 120);
+    if (value) out.ownerName = value;
+    else delete out.ownerName;
+  }
+  if (raw.ownerEmail !== undefined) {
+    const value = String(raw.ownerEmail || '').trim().slice(0, 200);
+    if (value && value.includes('@')) out.ownerEmail = value;
+    else delete out.ownerEmail;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeTeam(raw: any): Team | null {
   if (!raw || !raw.id) return null;
   const plan = planOf(raw.plan).id;
@@ -504,6 +543,7 @@ function normalizeTeam(raw: any): Team | null {
   const leadRouting = normalizeLeadRouting(raw.leadRouting);
   const customDomains = normalizeCustomDomains(raw.customDomains);
   const reporting = normalizeReporting(raw.reporting);
+  const handoff = normalizeHandoffSettings(raw.handoff);
   const marketplaceAuthor = normalizeMarketplaceAuthor(raw.marketplaceAuthor);
   const metering =
     raw.metering && typeof raw.metering === 'object' && raw.metering.periodStart
@@ -579,6 +619,7 @@ function normalizeTeam(raw: any): Team | null {
     ...(leadRouting ? { leadRouting } : {}),
     ...(customDomains ? { customDomains } : {}),
     ...(reporting ? { reporting } : {}),
+    ...(handoff ? { handoff } : {}),
     ...(marketplaceAuthor ? { marketplaceAuthor } : {}),
     ...(raw.dataRetentionDays !== undefined && Number.isFinite(Number(raw.dataRetentionDays)) ? { dataRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(raw.dataRetentionDays)))) } : {}),
     createdAt: raw.createdAt || now(),
@@ -1759,12 +1800,51 @@ export function setSandboxLease(sessionId: string, lease: import('./types.js').S
 export function requestSessionHandoff(sessionId: string, reason?: string) {
   const s = getSession(sessionId);
   if (!s) return;
+  const at = now();
+  if (s.handoff?.status === 'requested') {
+    if (reason) s.handoff.reason = String(reason).slice(0, 300);
+    save();
+    return s;
+  }
   s.handoff = {
-    requestedAt: now(),
+    requestedAt: at,
     status: 'requested',
     ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
   };
-  s.transcript.push({ role: 'system', text: 'Visitor asked to speak with a person.', at: now() });
+  s.transcript.push({ role: 'system', text: 'Visitor asked to speak with a person.', at });
+  save();
+  return s;
+}
+
+export function setSessionHandoffBrief(sessionId: string, brief: HandoffBrief) {
+  const s = getSession(sessionId);
+  if (!s) return undefined;
+  const current = s.handoff || { requestedAt: now(), status: 'requested' as const };
+  s.handoff = { ...current, brief };
+  save();
+  return s;
+}
+
+export function addSessionHandoffDeliveries(sessionId: string, deliveries: Array<import('./types.js').CrmDelivery>) {
+  const s = getSession(sessionId);
+  if (!s) return undefined;
+  const current = s.handoff || { requestedAt: now(), status: 'requested' as const };
+  if (!deliveries.length) return s;
+  const accepted = deliveries.some((delivery) => delivery.ok);
+  s.handoff = {
+    ...current,
+    deliveries: [...(current.deliveries || []), ...deliveries].slice(-30),
+    ...(accepted ? { notifiedAt: now() } : {}),
+  };
+  save();
+  return s;
+}
+
+export function resolveSessionHandoff(sessionId: string) {
+  const s = getSession(sessionId);
+  if (!s?.handoff) return undefined;
+  if (s.handoff.status === 'resolved') return s;
+  s.handoff = { ...s.handoff, status: 'resolved', resolvedAt: now() };
   save();
   return s;
 }
@@ -2862,6 +2942,11 @@ export function updateTeam(id: string, patch: Partial<Team>): Team | undefined {
     const reporting = normalizeReporting(patch.reporting, team.reporting);
     if (reporting) team.reporting = reporting;
     else delete team.reporting;
+  }
+  if (patch.handoff !== undefined) {
+    const handoff = normalizeHandoffSettings(patch.handoff, team.handoff);
+    if (handoff) team.handoff = handoff;
+    else delete team.handoff;
   }
   if (patch.marketplaceAuthor !== undefined) {
     const author = normalizeMarketplaceAuthor(patch.marketplaceAuthor, team.marketplaceAuthor);

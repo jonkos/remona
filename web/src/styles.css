@@ -3001,3 +3001,112 @@ a { color: var(--accent); }
 /* Billing limit progress states */
 .dash-progress > div.warn { background: #d97706; }
 .dash-progress > div.over { background: #dc2626; }
+
+/* ---------- Warm handoff copilot ---------- */
+.session-handoff {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  margin: 14px 0;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.session-handoff .dash-section-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.session-handoff .dash-section-head h3 {
+  margin: 0;
+}
+.handoff-brief-card {
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.handoff-brief-card p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 13px;
+  line-height: 1.6;
+}
+.handoff-brief-card .dash-inline-title {
+  margin-bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.handoff-next-step {
+  border-left: 3px solid var(--accent);
+  padding-left: 10px;
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.handoff-questions {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.55;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.handoff-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.handoff-replies {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+}
+.handoff-reply {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 12px;
+  background: var(--paper);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.handoff-reply p {
+  margin: 0;
+  color: var(--ink-soft);
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+.handoff-reply .dash-btn {
+  align-self: flex-start;
+}
+.handoff-deliveries {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.handoff-transcript {
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.handoff-transcript summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.handoff-transcript .session-transcript {
+  margin-top: 8px;
+}

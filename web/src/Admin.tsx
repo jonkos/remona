@@ -128,6 +128,15 @@ type SessionInfo = {
   recap?: EmailDraft;
   followUp?: EmailDraft;
   crm?: CrmDelivery[];
+  handoff?: {
+    requestedAt: string;
+    status: string;
+    reason?: string;
+    resolvedAt?: string;
+    notifiedAt?: string;
+    brief?: any;
+    deliveries?: CrmDelivery[];
+  };
   crmContext?: {
     provider: string;
     externalId: string;
@@ -539,6 +548,22 @@ export function Admin() {
   const [sessions, setSessions] = React.useState<SessionInfo[]>([]);
   const [findings, setFindings] = React.useState<Finding[]>([]);
   const [keys, setKeys] = React.useState<ApiKey[]>([]);
+  const [handoffForm, setHandoffForm] = React.useState({
+    enabled: true,
+    bookingUrl: '',
+    meetingUrl: '',
+    slackWebhookUrl: '',
+    teamsWebhookUrl: '',
+    webhookUrl: '',
+    timezone: 'UTC',
+    ownerName: '',
+    ownerEmail: '',
+  });
+  const [handoffDestinations, setHandoffDestinations] = React.useState({ slack: false, teams: false, webhook: false, any: false });
+  const [handoffDefaults, setHandoffDefaults] = React.useState({ slack: false, publicUrl: '' });
+  const [handoffMessage, setHandoffMessage] = React.useState('');
+  const [handoffBusy, setHandoffBusy] = React.useState(false);
+  const [handoffActionBusy, setHandoffActionBusy] = React.useState('');
   const [health, setHealth] = React.useState<any>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState('');
@@ -855,6 +880,30 @@ export function Admin() {
     setKeys(data.keys || []);
   }, []);
 
+  const reloadHandoffSettings = React.useCallback(async () => {
+    try {
+      const res = await fetch('/api/handoff/settings');
+      if (!res.ok) return;
+      const data = await res.json();
+      const settings = data.settings || {};
+      setHandoffForm({
+        enabled: settings.enabled !== false,
+        bookingUrl: settings.bookingUrl || '',
+        meetingUrl: settings.meetingUrl || '',
+        slackWebhookUrl: settings.slackWebhookUrl || '',
+        teamsWebhookUrl: settings.teamsWebhookUrl || '',
+        webhookUrl: settings.webhookUrl || '',
+        timezone: settings.timezone || 'UTC',
+        ownerName: settings.ownerName || '',
+        ownerEmail: settings.ownerEmail || '',
+      });
+      setHandoffDestinations(data.destinations || { slack: false, teams: false, webhook: false, any: false });
+      setHandoffDefaults(data.defaults || { slack: false, publicUrl: '' });
+    } catch {
+      /* handoff settings are optional until Developers is used */
+    }
+  }, []);
+
   const reloadOAuthTokens = React.useCallback(async () => {
     try {
       const res = await fetch('/api/oauth/tokens');
@@ -993,13 +1042,13 @@ export function Admin() {
     try {
       const h = await fetch('/api/health').then((r) => r.json());
       setHealth(h);
-      await Promise.all([reloadFlows(), reloadDemoHealth(), reloadSessions(), reloadMeetings(), reloadKeys(), reloadOAuthTokens(), reloadRequests(), reloadTeam(), reloadInvites(), reloadAudit(), reloadBilling(), reloadVoices(), reloadTemplates(), reloadDomains(), reloadMarketplaceExtras()]);
+      await Promise.all([reloadFlows(), reloadDemoHealth(), reloadSessions(), reloadMeetings(), reloadKeys(), reloadHandoffSettings(), reloadOAuthTokens(), reloadRequests(), reloadTeam(), reloadInvites(), reloadAudit(), reloadBilling(), reloadVoices(), reloadTemplates(), reloadDomains(), reloadMarketplaceExtras()]);
     } catch (e) {
       setError(String((e as Error)?.message || e));
     } finally {
       setLoading(false);
     }
-  }, [reloadFlows, reloadDemoHealth, reloadSessions, reloadMeetings, reloadKeys, reloadOAuthTokens, reloadRequests, reloadTeam, reloadInvites, reloadAudit, reloadBilling, reloadVoices, reloadTemplates, reloadDomains, reloadMarketplaceExtras]);
+  }, [reloadFlows, reloadDemoHealth, reloadSessions, reloadMeetings, reloadKeys, reloadHandoffSettings, reloadOAuthTokens, reloadRequests, reloadTeam, reloadInvites, reloadAudit, reloadBilling, reloadVoices, reloadTemplates, reloadDomains, reloadMarketplaceExtras]);
 
   React.useEffect(() => {
     if (view !== 'ops') return;
@@ -1336,6 +1385,81 @@ export function Admin() {
       flash(data.ok ? 'CRM context refreshed' : data.detail || 'CRM context not available');
     } catch (err) {
       toast.error(String((err as Error)?.message || err));
+    }
+  };
+
+  const saveHandoffSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setHandoffBusy(true);
+    setHandoffMessage('');
+    try {
+      const res = await fetch('/api/handoff/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(handoffForm),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      const settings = data.settings || {};
+      setHandoffForm({
+        enabled: settings.enabled !== false,
+        bookingUrl: settings.bookingUrl || '',
+        meetingUrl: settings.meetingUrl || '',
+        slackWebhookUrl: settings.slackWebhookUrl || '',
+        teamsWebhookUrl: settings.teamsWebhookUrl || '',
+        webhookUrl: settings.webhookUrl || '',
+        timezone: settings.timezone || 'UTC',
+        ownerName: settings.ownerName || '',
+        ownerEmail: settings.ownerEmail || '',
+      });
+      setHandoffDestinations(data.destinations || { slack: false, teams: false, webhook: false, any: false });
+      setHandoffDefaults(data.defaults || { slack: false, publicUrl: '' });
+      setHandoffMessage('Handoff settings saved.');
+    } catch (err) {
+      setHandoffMessage(String((err as Error)?.message || err));
+    } finally {
+      setHandoffBusy(false);
+    }
+  };
+
+  const notifyHandoff = async () => {
+    if (!selectedSession) return;
+    setHandoffActionBusy('notify');
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(selectedSession.id)}/handoff/notify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.session) setSelectedSession(data.session);
+      const sent = (data.deliveries || []).filter((d: any) => d.ok).length;
+      flash(sent ? `Handoff sent to ${sent} destination${sent === 1 ? '' : 's'}` : 'Brief refreshed — configure a handoff destination to notify the team');
+    } catch (err) {
+      toast.error(String((err as Error)?.message || err));
+    } finally {
+      setHandoffActionBusy('');
+    }
+  };
+
+  const resolveHandoff = async () => {
+    if (!selectedSession) return;
+    setHandoffActionBusy('resolve');
+    try {
+      const res = await fetch(`/api/sessions/${encodeURIComponent(selectedSession.id)}/handoff/resolve`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.session) setSelectedSession(data.session);
+      flash('Handoff marked resolved');
+    } catch (err) {
+      toast.error(String((err as Error)?.message || err));
+    } finally {
+      setHandoffActionBusy('');
     }
   };
 
@@ -8029,6 +8153,120 @@ export function Admin() {
                 )}
               </section>
 
+              <section className="dash-card" aria-labelledby="handoff-copilot-title">
+                <div className="dash-section-head">
+                  <h3 id="handoff-copilot-title">Warm handoff copilot</h3>
+                  <span className={`dash-badge subtle ${handoffDestinations.any && handoffForm.enabled ? 'ok' : ''}`}>
+                    {handoffDestinations.any ? (handoffForm.enabled ? 'ready' : 'paused') : 'not configured'}
+                  </span>
+                </div>
+                <p className="dash-muted small">
+                  When a visitor asks for a person, send the account executive an AI brief, transcript, suggested replies, next available times and a booking link through Slack, Teams or your webhook.
+                </p>
+                <form className="dash-form" onSubmit={saveHandoffSettings} style={{ marginTop: 10 }}>
+                  <label className="dash-field checkbox">
+                    <input
+                      type="checkbox"
+                      checked={handoffForm.enabled}
+                      onChange={(e) => setHandoffForm({ ...handoffForm, enabled: e.target.checked })}
+                    />
+                    <span>Send handoff notifications when a visitor asks for a person</span>
+                  </label>
+                  <div className="dash-grid2">
+                    <label className="dash-field">
+                      <span>Booking link for visitors</span>
+                      <input
+                        type="url"
+                        value={handoffForm.bookingUrl}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, bookingUrl: e.target.value })}
+                        placeholder="https://cal.com/team/demo"
+                      />
+                    </label>
+                    <label className="dash-field">
+                      <span>AE meeting room (optional)</span>
+                      <input
+                        type="url"
+                        value={handoffForm.meetingUrl}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, meetingUrl: e.target.value })}
+                        placeholder="https://meet.google.com/..."
+                      />
+                    </label>
+                  </div>
+                  <div className="dash-grid2">
+                    <label className="dash-field">
+                      <span>Handoff owner</span>
+                      <input
+                        value={handoffForm.ownerName}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, ownerName: e.target.value })}
+                        placeholder="AE name"
+                      />
+                    </label>
+                    <label className="dash-field">
+                      <span>Owner email</span>
+                      <input
+                        type="email"
+                        value={handoffForm.ownerEmail}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, ownerEmail: e.target.value })}
+                        placeholder="ae@company.com"
+                      />
+                    </label>
+                  </div>
+                  <label className="dash-field">
+                    <span>Suggested slot timezone</span>
+                    <input
+                      value={handoffForm.timezone}
+                      onChange={(e) => setHandoffForm({ ...handoffForm, timezone: e.target.value })}
+                      placeholder="Europe/Belgrade"
+                    />
+                    <span className="dash-hint">An IANA timezone such as UTC or Europe/Belgrade. Proposed times are 10:00 and 15:00 UTC on weekdays.</span>
+                  </label>
+                  <div className="dash-inline-panel">
+                    <div className="dash-inline-title">Delivery destinations</div>
+                    <div className="dash-chips">
+                      <span className={`dash-badge subtle ${handoffDestinations.slack ? 'ok' : ''}`}>Slack {handoffDestinations.slack ? '✓' : '—'}</span>
+                      <span className={`dash-badge subtle ${handoffDestinations.teams ? 'ok' : ''}`}>Teams {handoffDestinations.teams ? '✓' : '—'}</span>
+                      <span className={`dash-badge subtle ${handoffDestinations.webhook ? 'ok' : ''}`}>Webhook {handoffDestinations.webhook ? '✓' : '—'}</span>
+                    </div>
+                    <label className="dash-field">
+                      <span>Slack incoming webhook URL {handoffDefaults.slack ? '· server SLACK_WEBHOOK_URL is also configured' : ''}</span>
+                      <input
+                        type="url"
+                        value={handoffForm.slackWebhookUrl}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, slackWebhookUrl: e.target.value })}
+                        placeholder="https://hooks.slack.com/services/..."
+                      />
+                    </label>
+                    <label className="dash-field">
+                      <span>Microsoft Teams incoming webhook URL</span>
+                      <input
+                        type="url"
+                        value={handoffForm.teamsWebhookUrl}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, teamsWebhookUrl: e.target.value })}
+                        placeholder="https://...webhook.office.com/..."
+                      />
+                    </label>
+                    <label className="dash-field">
+                      <span>Generic handoff webhook URL (JSON)</span>
+                      <input
+                        type="url"
+                        value={handoffForm.webhookUrl}
+                        onChange={(e) => setHandoffForm({ ...handoffForm, webhookUrl: e.target.value })}
+                        placeholder="https://hooks.example.com/warm-handoff"
+                      />
+                    </label>
+                    <div className="dash-hint">
+                      The generic webhook receives the full brief, transcript, suggested replies, slots, booking link and visitor context. Booking and meeting links fall back to the built-in meeting host page.
+                    </div>
+                  </div>
+                  <div className="dash-rec-actions">
+                    <button type="submit" className="dash-btn primary sm" disabled={handoffBusy}>
+                      {handoffBusy ? 'Saving…' : 'Save handoff settings'}
+                    </button>
+                  </div>
+                </form>
+                {handoffMessage && <div className="dash-muted small">{handoffMessage}</div>}
+              </section>
+
               <section className="dash-card" aria-labelledby="marketplace-author-title">
                 <div className="author-card-head">
                   <h3 id="marketplace-author-title">Marketplace author profile</h3>
@@ -8878,6 +9116,142 @@ export function Admin() {
               <div className="session-summary">
                 <span className="dash-muted small">Summary</span>
                 <p>{selectedSession.summary}</p>
+              </div>
+            )}
+            {selectedSession.handoff && (
+              <div className="session-handoff">
+                <div className="dash-section-head">
+                  <h3>Warm handoff</h3>
+                  <span className={`dash-badge subtle ${selectedSession.handoff.status === 'resolved' ? 'ok' : ''}`}>
+                    {selectedSession.handoff.status}
+                  </span>
+                  <div className="dash-rec-actions">
+                    <button type="button" className="dash-btn sm" onClick={() => void notifyHandoff()} disabled={handoffActionBusy === 'notify'}>
+                      {handoffActionBusy === 'notify' ? 'Sending…' : 'Resend brief'}
+                    </button>
+                    {selectedSession.handoff.status !== 'resolved' && (
+                      <button type="button" className="dash-btn sm" onClick={() => void resolveHandoff()} disabled={handoffActionBusy === 'resolve'}>
+                        {handoffActionBusy === 'resolve' ? 'Resolving…' : 'Mark resolved'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="dash-muted small">
+                  Requested {fmtDate(selectedSession.handoff.requestedAt)}
+                  {selectedSession.handoff.reason ? ` · ${selectedSession.handoff.reason}` : ''}
+                  {selectedSession.handoff.notifiedAt ? ` · team notified ${fmtDate(selectedSession.handoff.notifiedAt)}` : ''}
+                  {selectedSession.handoff.resolvedAt ? ` · resolved ${fmtDate(selectedSession.handoff.resolvedAt)}` : ''}
+                </div>
+                {selectedSession.handoff.brief ? (
+                  <>
+                    <div className="handoff-brief-card">
+                      <div className="dash-inline-title">
+                        AI brief{' '}
+                        <span className="dash-badge subtle">{selectedSession.handoff.brief.source === 'llm' ? 'LLM' : 'rules'}</span>
+                      </div>
+                      <p>{selectedSession.handoff.brief.summary}</p>
+                      <div className="handoff-next-step">
+                        <strong>Next step:</strong> {selectedSession.handoff.brief.nextStep}
+                      </div>
+                      {selectedSession.handoff.brief.keyQuestions?.length > 0 && (
+                        <div>
+                          <div className="dash-muted small">Open questions</div>
+                          <ul className="handoff-questions">
+                            {selectedSession.handoff.brief.keyQuestions.map((q: string, i: number) => (
+                              <li key={i}>{q}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                    </div>
+                    {(selectedSession.handoff.brief.bookingUrl || selectedSession.handoff.brief.meetingUrl) && (
+                      <div className="handoff-links">
+                        {selectedSession.handoff.brief.bookingUrl && (
+                          <a className="dash-btn sm" href={selectedSession.handoff.brief.bookingUrl} target="_blank" rel="noreferrer">
+                            Booking link ↗
+                          </a>
+                        )}
+                        {selectedSession.handoff.brief.meetingUrl && (
+                          <a className="dash-btn sm" href={selectedSession.handoff.brief.meetingUrl} target="_blank" rel="noreferrer">
+                            Meeting room ↗
+                          </a>
+                        )}
+                        {selectedSession.handoff.brief.bookingUrl && (
+                          <button
+                            type="button"
+                            className="dash-btn sm"
+                            onClick={() => void copy(selectedSession.handoff!.brief.bookingUrl, 'Booking link copied')}
+                          >
+                            Copy booking link
+                          </button>
+                        )}
+                      </div>
+                    )}
+                    {selectedSession.handoff.brief.suggestedReplies?.length > 0 && (
+                      <div className="handoff-replies">
+                        {selectedSession.handoff.brief.suggestedReplies.map((reply: any, i: number) => (
+                          <div className="handoff-reply" key={i}>
+                            <div className="dash-muted small">{reply.label}</div>
+                            <p>{reply.text}</p>
+                            <div>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void copy(reply.text, 'Suggested reply copied')}
+                              >
+                                Copy reply
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    {selectedSession.handoff.brief.slots?.length > 0 && (
+                      <div>
+                        <div className="dash-muted small">
+                          Suggested times · {selectedSession.handoff.brief.slots[0].timezone}
+                        </div>
+                        <div className="dash-chips">
+                          {selectedSession.handoff.brief.slots.map((slot: any) => (
+                            <span className="dash-chip" key={slot.start}>
+                              {slot.label}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {selectedSession.handoff.deliveries && selectedSession.handoff.deliveries.length > 0 && (
+                      <div>
+                        <div className="dash-muted small">Notifications</div>
+                        <ul className="handoff-deliveries">
+                          {selectedSession.handoff.deliveries.map((delivery, i) => (
+                            <li key={i}>
+                              <strong>{delivery.provider}</strong> · {delivery.ok ? 'ok' : 'failed'} · {fmtDate(delivery.at)}
+                              {delivery.detail ? ` · ${delivery.detail}` : ''}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {selectedSession.handoff.brief.transcript?.length > 0 && (
+                      <details className="handoff-transcript">
+                        <summary className="dash-muted small">
+                          Transcript excerpt sent with the brief ({selectedSession.handoff.brief.transcript.length} lines)
+                        </summary>
+                        <div className="session-transcript">
+                          {selectedSession.handoff.brief.transcript.map((line: any, i: number) => (
+                            <div key={i} className={`session-line ${line.role}`}>
+                              <span>{line.role === 'assistant' ? 'Agent' : line.role === 'user' ? 'Visitor' : line.role}</span>
+                              {line.text}
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                  </>
+                ) : (
+                  <div className="dash-muted small">The handoff brief has not been generated yet.</div>
+                )}
               </div>
             )}
             {selectedSession.recording && (

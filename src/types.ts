@@ -377,7 +377,7 @@ export type EmailDraft = {
 };
 
 export type CrmDelivery = {
-  provider: 'webhook' | 'hubspot' | 'email' | 'slack' | 'salesforce' | 'intercom' | 'pipedrive' | 'monday';
+  provider: 'webhook' | 'hubspot' | 'email' | 'slack' | 'teams' | 'salesforce' | 'intercom' | 'pipedrive' | 'monday';
   ok: boolean;
   at: string;
   detail?: string;
@@ -549,10 +549,80 @@ export type Session = {
   branchLabel?: string;
   task?: string;
   /** Visitor asked to speak with a person during the demo. */
-  handoff?: { requestedAt: string; status: 'requested' | 'resolved'; reason?: string; resolvedAt?: string };
+  handoff?: HandoffState;
   /** Throwaway per-visitor sandbox lease, when the demo uses sandbox.perVisitor. */
   sandboxLease?: SandboxLease;
   createdAt: string;
+};
+
+export type HandoffSlot = {
+  start: string;
+  end: string;
+  label: string;
+  timezone: string;
+};
+
+export type HandoffSuggestedReply = {
+  label: string;
+  text: string;
+};
+
+export type HandoffTranscriptLine = {
+  role: string;
+  text: string;
+  at?: string;
+};
+
+/** Everything an account executive needs to pick up a live demo conversation. */
+export type HandoffBrief = {
+  generatedAt: string;
+  source: 'llm' | 'rules';
+  summary: string;
+  nextStep: string;
+  intent?: string;
+  score?: number;
+  signals?: string[];
+  visitor: {
+    name?: string;
+    email?: string;
+    company?: string;
+    plan?: string;
+    goal?: string;
+  };
+  keyQuestions: string[];
+  suggestedReplies: HandoffSuggestedReply[];
+  slots: HandoffSlot[];
+  bookingUrl?: string;
+  meetingUrl?: string;
+  transcript: HandoffTranscriptLine[];
+};
+
+export type HandoffState = {
+  requestedAt: string;
+  status: 'requested' | 'resolved';
+  reason?: string;
+  resolvedAt?: string;
+  /** Brief, transcript, suggested replies, slots and links sent to the AE. */
+  brief?: HandoffBrief;
+  /** Delivery attempts to Slack, Teams and the generic webhook. */
+  deliveries?: CrmDelivery[];
+  /** Last time at least one destination accepted the handoff notification. */
+  notifiedAt?: string;
+};
+
+export type HandoffSettings = {
+  enabled?: boolean;
+  /** Visitor-facing booking page (Calendly, Cal.com, HubSpot meetings, etc.). */
+  bookingUrl?: string;
+  /** Static AE meeting room (Meet, Zoom, Teams) used in notifications. */
+  meetingUrl?: string;
+  slackWebhookUrl?: string;
+  teamsWebhookUrl?: string;
+  webhookUrl?: string;
+  /** IANA timezone used to label suggested handoff slots. Defaults to UTC. */
+  timezone?: string;
+  ownerName?: string;
+  ownerEmail?: string;
 };
 
 export type MeetingPlatform = 'meet' | 'zoom' | 'teams' | 'custom';
@@ -768,6 +838,8 @@ export type Team = {
   dataRetentionDays?: number;
   /** Scheduled analytics reports via email/webhook. */
   reporting?: TeamReporting;
+  /** Warm handoff copilot destinations, booking link and slot timezone. */
+  handoff?: HandoffSettings;
   /** Marketplace author profile and author verification state. */
   marketplaceAuthor?: MarketplaceAuthorProfile;
   createdAt: string;
