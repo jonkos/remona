@@ -880,3 +880,64 @@ html:has(.site) { scroll-behavior: smooth; }
     scroll-behavior: auto !important;
   }
 }
+
+/* ---------- public help center / embeddable docs ---------- */
+.site-help-hero {
+  padding: 64px 0 46px;
+  border-bottom: 1px solid var(--s-line);
+  background: radial-gradient(900px 360px at 12% -10%, rgba(139, 122, 255, 0.16), transparent 70%),
+    radial-gradient(720px 300px at 90% 0%, rgba(198, 255, 104, 0.22), transparent 65%);
+}
+.site-help-hero h1 { margin: 14px 0 18px; font-size: clamp(38px, 5vw, 64px); line-height: 1.02; letter-spacing: -0.05em; max-width: 940px; }
+.site-help-summary { margin: 0; max-width: 760px; color: var(--s-muted); font-size: 17px; line-height: 1.6; }
+.site-help-meta { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 20px; font-size: 12.5px; font-weight: 700; color: var(--s-muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.site-help-meta span { display: inline-flex; align-items: center; gap: 6px; }
+.site-help-demo-cta { margin-top: 24px; }
+.site-help-layout { display: grid; grid-template-columns: minmax(0, 1fr) 292px; gap: 48px; padding: 48px 0 80px; align-items: start; }
+.site-help-main { display: flex; flex-direction: column; gap: 40px; min-width: 0; }
+.site-help-section { min-width: 0; }
+.site-help-section h2 { margin: 0 0 14px; font-size: clamp(24px, 2.4vw, 32px); line-height: 1.1; letter-spacing: -0.035em; }
+.site-help-section-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 14px; }
+.site-help-section-head h2 { margin-bottom: 0; }
+.site-help-section p { margin: 0; color: var(--s-ink-soft); font-size: 16px; line-height: 1.68; max-width: 760px; }
+.site-help-bullets { list-style: none; margin: 16px 0 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.site-help-bullets li { display: flex; align-items: flex-start; gap: 9px; color: var(--s-ink-soft); font-size: 15px; line-height: 1.55; background: var(--s-paper); border: 1px solid var(--s-line); border-radius: 14px; padding: 12px 14px; }
+.site-help-bullets svg { color: var(--s-violet); flex-shrink: 0; margin-top: 2px; }
+.site-help-steps { display: flex; flex-direction: column; gap: 14px; margin-top: 18px; }
+.site-help-step { display: flex; gap: 16px; padding: 18px; border: 1px solid var(--s-line); border-radius: 20px; background: var(--s-paper); }
+.site-help-step-num { font-size: 12px; font-weight: 800; letter-spacing: 0.08em; color: var(--s-violet); background: var(--s-violet-soft, #efedff); border-radius: 10px; width: 34px; height: 34px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.site-help-step-body { min-width: 0; flex: 1; }
+.site-help-step-body h3 { margin: 2px 0 8px; font-size: 18px; line-height: 1.25; letter-spacing: -0.02em; }
+.site-help-step-body p { font-size: 14.5px; color: var(--s-muted); margin: 0; }
+.site-help-step-image { width: 100%; max-height: 420px; object-fit: contain; object-position: left top; background: #f4f3ff; border: 1px solid var(--s-line); border-radius: 12px; margin: 4px 0 10px; }
+.site-help-faq-list { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; }
+.site-help-faq { border: 1px solid var(--s-line); border-radius: 14px; background: var(--s-paper); padding: 0 16px; }
+.site-help-faq summary { cursor: pointer; list-style: none; padding: 15px 0; font-size: 15.5px; font-weight: 700; color: var(--s-ink); display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.site-help-faq summary::-webkit-details-marker { display: none; }
+.site-help-faq summary::after { content: '+'; font-size: 20px; font-weight: 500; color: var(--s-violet); line-height: 1; }
+.site-help-faq[open] summary::after { content: '−'; }
+.site-help-faq p { margin: 0 0 16px; color: var(--s-ink-soft); font-size: 14.5px; line-height: 1.65; max-width: 760px; }
+.site-help-aside { display: flex; flex-direction: column; gap: 16px; position: sticky; top: 100px; }
+.site-help-toc { display: flex; flex-direction: column; gap: 9px; padding: 18px; border: 1px solid var(--s-line); border-radius: 18px; background: var(--s-paper); }
+.site-help-toc .site-eyebrow { margin-bottom: 4px; }
+.site-help-toc a { font-size: 13.5px; font-weight: 600; color: var(--s-ink-soft); }
+.site-help-toc a:hover { color: var(--s-violet); }
+.site-help-aside-card { padding: 20px; border-radius: 20px; background: #09090b; color: #fff; }
+.site-help-aside-icon { width: 36px; height: 36px; border-radius: 11px; display: inline-flex; align-items: center; justify-content: center; background: rgba(198, 255, 104, 0.16); color: #c6ff68; margin-bottom: 12px; }
+.site-help-aside-card h3 { color: #fff; font-size: 19px; margin: 0 0 8px; letter-spacing: -0.025em; }
+.site-help-aside-card p { color: rgba(255, 255, 255, 0.62); font-size: 13.5px; line-height: 1.55; margin: 0 0 14px; }
+.site-help-state { max-width: 760px; margin: 0 auto; padding: 80px 24px; color: var(--s-muted); font-size: 16px; }
+.site-help-missing h1 { font-size: clamp(32px, 4vw, 48px); letter-spacing: -0.04em; margin: 12px 0; color: var(--s-ink); }
+.site-help-embed { background: #f7f8fb; min-height: 100vh; padding: 20px; }
+.site-help-embed-inner { max-width: 980px; margin: 0 auto; background: var(--s-bg, #f7f8fb); border-radius: 20px; }
+.site-help-embed .site-shell { width: 100%; }
+.site-help-embed .site-help-hero { padding: 20px 0 26px; border: 0; background: transparent; }
+.site-help-embed .site-help-hero h1 { font-size: clamp(28px, 4vw, 42px); }
+.site-help-embed .site-help-layout { padding: 0; display: block; }
+.site-help-embed .site-help-main { gap: 30px; }
+.site-help-embed .site-help-step-image { max-height: 300px; }
+@media (max-width: 900px) {
+  .site-help-layout { grid-template-columns: 1fr; gap: 32px; padding: 32px 0 60px; }
+  .site-help-aside { position: static; }
+  .site-help-hero { padding: 44px 0 34px; }
+}
