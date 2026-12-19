@@ -2097,7 +2097,7 @@ select {
 .outreach-draft { border-top: 1px solid var(--line, #e5e7eb); padding-top: 10px; margin-top: 10px; }
 .outreach-draft pre { white-space: pre-wrap; background: #f8fafc; border-radius: 8px; padding: 10px; font-size: 12px; max-height: 220px; overflow: auto; }
 
-.dash-auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
+.dash-auth-wrap { grid-column: 1 / -1; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .dash-auth-card { width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 12px; }
 .dash-auth-card h1 { margin: 0; font-size: 22px; }
 .dash-member-form { margin-top: 14px; border-top: 1px solid var(--line, #e5e7eb); padding-top: 12px; }
