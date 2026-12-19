@@ -63,3 +63,14 @@ export function personalizeFlow(flow: Flow, p?: DemoPersonalization): Flow {
     ),
   };
 }
+
+/** Apply A/B variant B overrides (opening and CTA) when the experiment is enabled. */
+export function variantFlow(flow: Flow, variant?: 'A' | 'B'): Flow {
+  if (variant !== 'B' || !flow.ab?.enabled) return flow;
+  return {
+    ...flow,
+    opening: flow.ab.openingB?.trim() || flow.opening,
+    ctaLabel: flow.ab.ctaLabelB?.trim() || flow.ctaLabel,
+    ctaUrl: flow.ab.ctaUrlB?.trim() || flow.ctaUrl,
+  };
+}

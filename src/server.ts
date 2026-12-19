@@ -20,6 +20,7 @@ import { DemoAgent } from './agent.js';
 import { runMeetingBot } from './meeting-bot.js';
 import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
+import { conversationView, endMcpConversation, mcpFlowForSession, sendMcpMessage, startMcpConversation } from './mcp-agent.js';
 import { buildFunnel, buildFunnelCohorts, normalizeFunnelGroupBy } from './funnels.js';
 import { evaluateGoldenQuestions, normalizeGoldenQuestions } from './evals.js';
 import { generateHelpDocContent, helpDocEmbedSnippet, helpDocKindLabel, normalizeHelpDocKind, publicHelpDoc } from './help-docs.js';
@@ -68,7 +69,7 @@ import {
   type ScriptTranslation,
 } from './localization.js';
 import { buildHandoffBrief, deliverHandoff, handoffDestinations } from './handoff.js';
-import { cleanPersonalization, personalizeFlow, personalizationFromParts } from './personalize.js';
+import { cleanPersonalization, personalizationFromParts, personalizeFlow, variantFlow } from './personalize.js';
 import * as store from './store.js';
 import {
   applyPronunciations,
@@ -715,16 +716,6 @@ function personalizedLinkFor(req: any, flow: Flow, p: DemoPersonalization): stri
   url.searchParams.set('utm_source', 'personalized');
   url.searchParams.set('utm_campaign', flow.slug || flow.name);
   return url.toString();
-}
-
-function variantFlow(flow: Flow, variant?: 'A' | 'B'): Flow {
-  if (variant !== 'B' || !flow.ab?.enabled) return flow;
-  return {
-    ...flow,
-    opening: flow.ab.openingB?.trim() || flow.opening,
-    ctaLabel: flow.ab.ctaLabelB?.trim() || flow.ctaLabel,
-    ctaUrl: flow.ab.ctaUrlB?.trim() || flow.ctaUrl,
-  };
 }
 
 function cleanHexColor(value: unknown): string | undefined {
@@ -8540,6 +8531,86 @@ app.post('/api/v1/demos/:demo/links', async (req, reply) => {
 
 /* ------------------------------ MCP ------------------------------ */
 
+const MCP_UI_MIME = 'text/html;profile=mcp-app';
+const MCP_UI_RESOURCE_URI = 'ui://remona/demo-app';
+
+const MCP_AGENT_TOOLS = [
+  {
+    name: 'start_demo_conversation',
+    description:
+      'Start a text-only demo conversation from an AI assistant. Returns a conversation id, the opening line, script overview, suggested replies, demo URL and embed snippet. Then use send_demo_message with the conversation id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        demo: { type: 'string' },
+        visitor: {
+          type: 'object',
+          properties: { id: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' }, company: { type: 'string' } },
+          additionalProperties: true,
+        },
+        source: { type: 'object', additionalProperties: { type: 'string' } },
+        page: { type: 'string' },
+        language: { type: 'string' },
+        branch: { type: 'string' },
+        team: { type: 'boolean' },
+        name: { type: 'string' },
+        email: { type: 'string' },
+        company: { type: 'string' },
+        plan: { type: 'string' },
+        goal: { type: 'string' },
+      },
+      required: ['demo'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'send_demo_message',
+    description:
+      "Send the visitor's next message in an MCP demo conversation and get Remona's reply, action, screen, progress and updated transcript. Optionally identify the lead with email/name/company.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversation: { type: 'string' },
+        message: { type: 'string' },
+        visitor: {
+          type: 'object',
+          properties: { id: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' }, company: { type: 'string' } },
+          additionalProperties: true,
+        },
+        email: { type: 'string' },
+        name: { type: 'string' },
+        company: { type: 'string' },
+        note: { type: 'string' },
+      },
+      required: ['conversation', 'message'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_demo_conversation',
+    description: 'Read the state, transcript, progress, current screen and embed URL of an MCP demo conversation.',
+    inputSchema: { type: 'object', properties: { conversation: { type: 'string' } }, required: ['conversation'], additionalProperties: false },
+  },
+  {
+    name: 'end_demo_conversation',
+    description:
+      'Finish an MCP demo conversation, save its summary, recap and follow-up, and return the final transcript. Accepts an optional rating from 1 to 5.',
+    inputSchema: {
+      type: 'object',
+      properties: { conversation: { type: 'string' }, rating: { type: 'number' }, completed: { type: 'boolean' } },
+      required: ['conversation'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'embed_demo',
+    description:
+      'Get the hosted demo URL, script and iframe embed snippets, Share Kit channels and the MCP App resource for embedding this demo as an interactive app.',
+    inputSchema: { type: 'object', properties: { demo: { type: 'string' } }, required: ['demo'], additionalProperties: false },
+    _meta: { ui: { resourceUri: MCP_UI_RESOURCE_URI } },
+  },
+];
+
 const MCP_TOOLS = [
   { name: 'whoami', description: 'Who the API key belongs to and the account limits.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   {
@@ -8761,6 +8832,7 @@ const MCP_TOOLS = [
     description: 'Fork a demo into a new paused draft copy in this workspace.',
     inputSchema: { type: 'object', properties: { demo: { type: 'string' } }, required: ['demo'], additionalProperties: false },
   },
+  ...MCP_AGENT_TOOLS,
 ];
 
 const MCP_DASHBOARD_TOOLS = [
@@ -8938,11 +9010,160 @@ const MCP_DASHBOARD_TOOLS = [
     description: 'Fork a demo into a new paused draft copy in this workspace.',
     inputSchema: { type: 'object', properties: { demo: { type: 'string' } }, required: ['demo'], additionalProperties: false },
   },
+  ...MCP_AGENT_TOOLS,
 ];
 
-app.get('/.well-known/mcp-tools.json', async () => ({
+function mcpUiResourceMeta(origin: string) {
+  return {
+    csp: {
+      connectDomains: [origin],
+      resourceDomains: [origin],
+      frameDomains: [origin],
+    },
+    prefersBorder: true,
+  };
+}
+
+function mcpResources(origin = baseFor()) {
+  return [
+    {
+      uri: MCP_UI_RESOURCE_URI,
+      name: 'remona_demo_app',
+      description: 'Interactive Remona demo app: hosts a live demo page inside an MCP Apps iframe.',
+      mimeType: MCP_UI_MIME,
+      _meta: { ui: mcpUiResourceMeta(origin) },
+    },
+  ];
+}
+
+function mcpUiHtml(origin: string): string {
+  const safeOrigin = JSON.stringify(origin);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Remona demo app</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b12; color: #f5f5ff; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  #shell { display: flex; flex-direction: column; height: 100%; }
+  #status { padding: 12px 16px; font-size: 13px; color: #c7c7d9; border-bottom: 1px solid rgba(255,255,255,.08); }
+  #frame { flex: 1; width: 100%; border: 0; background: #fff; display: none; }
+  #status.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="shell">
+  <div id="status">Loading the Remona demo…</div>
+  <iframe id="frame" title="Remona demo" allow="microphone; camera; clipboard-write"></iframe>
+</div>
+<script>
+(function () {
+  var origin = ${safeOrigin};
+  var frame = document.getElementById('frame');
+  var status = document.getElementById('status');
+  function showDemo(url) {
+    if (!url || typeof url !== 'string') return;
+    try { url = new URL(url, origin).toString(); } catch (e) { return; }
+    if (url.indexOf(origin) !== 0) return;
+    if (frame.src === url) return;
+    frame.src = url;
+    frame.style.display = 'block';
+    status.className = 'hidden';
+  }
+  function resultUrl(params) {
+    if (!params || typeof params !== 'object') return '';
+    var sc = params.structuredContent;
+    if (sc && typeof sc === 'object') {
+      if (typeof sc.demo_url === 'string') return sc.demo_url;
+      if (typeof sc.url === 'string') return sc.url;
+      if (sc.embed && typeof sc.embed === 'object' && typeof sc.embed.url === 'string') return sc.embed.url;
+    }
+    var content = params.content;
+    if (Array.isArray(content)) {
+      for (var i = 0; i < content.length; i++) {
+        var item = content[i];
+        if (item && item.type === 'text' && typeof item.text === 'string') {
+          try {
+            var parsed = JSON.parse(item.text);
+            if (parsed && (typeof parsed.demo_url === 'string' || typeof parsed.url === 'string')) {
+              return parsed.demo_url || parsed.url;
+            }
+          } catch (e) { /* not JSON */ }
+        }
+      }
+    }
+    return '';
+  }
+  window.addEventListener('message', function (event) {
+    var msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.method === 'ui/notifications/tool-result') showDemo(resultUrl(msg.params));
+    if (msg.method === 'ui/notifications/tool-input') {
+      var args = msg.params && msg.params.arguments;
+      if (args && typeof args.demo_url === 'string') showDemo(args.demo_url);
+    }
+    if (msg.method === 'ui/initialize' && msg.id !== undefined) {
+      try {
+        window.parent.postMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            hostCapabilities: { serverTools: {}, serverResources: {}, openLinks: {}, logging: {} },
+            hostContext: { theme: 'dark', displayMode: 'inline' }
+          }
+        }, '*');
+      } catch (e) { /* ignore */ }
+    }
+  });
+  try {
+    window.parent.postMessage({
+      jsonrpc: '2.0',
+      id: 'remona-init',
+      method: 'ui/initialize',
+      params: {
+        appInfo: { name: 'Remona demo app', version: '0.1.0' },
+        appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] }
+      }
+    }, '*');
+    window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }, '*');
+  } catch (e) { /* not running inside a host */ }
+})();
+</script>
+</body>
+</html>`;
+}
+
+function mcpReadResource(uri: string, origin = baseFor()) {
+  if (uri !== MCP_UI_RESOURCE_URI) throw new Error('Unknown resource URI. Use resources/list to see available resources.');
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: MCP_UI_MIME,
+        text: mcpUiHtml(origin),
+        _meta: { ui: mcpUiResourceMeta(origin) },
+      },
+    ],
+  };
+}
+
+function mcpServerCapabilities() {
+  return {
+    tools: {},
+    resources: {},
+    extensions: {
+      'io.modelcontextprotocol/ui': { mimeTypes: [MCP_UI_MIME] },
+    },
+  };
+}
+
+app.get('/.well-known/mcp-tools.json', async (req) => ({
   tools: [...MCP_TOOLS, ...MCP_DASHBOARD_TOOLS.filter((t) => !MCP_TOOLS.some((x) => x.name === t.name))],
   dashboard_tools: MCP_DASHBOARD_TOOLS,
+  resources: mcpResources(baseFor(req)),
+  ui: { extension: 'io.modelcontextprotocol/ui', mimeType: MCP_UI_MIME, resource: MCP_UI_RESOURCE_URI },
 }));
 
 async function mcpCallTool(name: string, args: any, teamId?: string): Promise<any> {
@@ -9131,6 +9352,82 @@ async function mcpCallTool(name: string, args: any, teamId?: string): Promise<an
       const forked = forkFlowForReq(originReq, flow, teamId);
       return { demo: flowFull(originReq, forked, false) };
     }
+    case 'start_demo_conversation': {
+      const flow = store.findFlow(String(args.demo || ''), teamId);
+      if (!flow) throw new Error('No demo with that id in your account.');
+      if (flow.status !== 'active') throw new Error('This demo is not active.');
+      const started = startMcpConversation(flow, args);
+      const demoUrl = linkFor(originReq, started.flow);
+      const view = conversationView(started.session.id, teamId, { demoUrl });
+      return {
+        ...view,
+        branch: started.branch?.id || null,
+        share_url: demoUrl,
+        embed: embedFor(originReq, started.flow),
+        next: 'Call send_demo_message with this conversation id and the visitor message. Use end_demo_conversation when finished.',
+      };
+    }
+    case 'send_demo_message': {
+      const out = await sendMcpMessage(String(args.conversation || ''), teamId, {
+        message: String(args.message || ''),
+        ...(args.visitor ? { visitor: args.visitor } : {}),
+        ...(args.email !== undefined ? { email: String(args.email) } : {}),
+        ...(args.name !== undefined ? { name: String(args.name) } : {}),
+        ...(args.company !== undefined ? { company: String(args.company) } : {}),
+        ...(args.note !== undefined ? { note: String(args.note) } : {}),
+      });
+      const demoUrl = linkFor(originReq, out.flow);
+      return conversationView(out.session.id, teamId, {
+        reply: out.result.reply,
+        usedLlm: out.result.usedLlm,
+        ...(out.result.action ? { action: out.result.action } : {}),
+        demoUrl,
+      });
+    }
+    case 'get_demo_conversation': {
+      const id = String(args.conversation || '');
+      const session = store.getSession(id, teamId);
+      if (!session) throw new Error('No conversation with that id in your account.');
+      const flow = store.getFlow(session.flowId, teamId);
+      if (!flow) throw new Error('No demo with that id in your account.');
+      return conversationView(id, teamId, { demoUrl: linkFor(originReq, mcpFlowForSession(flow, session)) });
+    }
+    case 'end_demo_conversation': {
+      const out = endMcpConversation(String(args.conversation || ''), teamId, {
+        ...(args.rating !== undefined ? { rating: Number(args.rating) } : {}),
+        ...(args.completed !== undefined ? { completed: Boolean(args.completed) } : {}),
+      });
+      maybeEvaluateAbWinner(out.flow.id, out.flow.teamId);
+      const demoUrl = linkFor(originReq, out.flow);
+      const view = conversationView(out.session.id, teamId, { demoUrl });
+      return {
+        ...view,
+        summary: out.session.summary || null,
+        recap: out.session.recap || null,
+        followUp: out.session.followUp || null,
+        recording: out.session.recording || null,
+      };
+    }
+    case 'embed_demo': {
+      const flow = store.findFlow(String(args.demo || ''), teamId);
+      if (!flow) throw new Error('No demo with that id in your account.');
+      const demoUrl = linkFor(originReq, flow);
+      const kit = shareKitFor(originReq, flow);
+      const title = String(flow.name || 'Remona demo').replace(/"/g, '&quot;');
+      const base = baseFor(originReq);
+      return {
+        demo: kit.flow,
+        demo_url: demoUrl,
+        embed: {
+          script: kit.channels.website,
+          inline: kit.channels.inline,
+          iframe: `<iframe src="${demoUrl}" title="${title}" style="width:100%;height:720px;border:0;border-radius:16px" allow="microphone; camera; clipboard-write"></iframe>`,
+          sdk: `${base}/sdk/remona.js`,
+        },
+        channels: kit.channels,
+        mcp_app: { uri: MCP_UI_RESOURCE_URI, mimeType: MCP_UI_MIME },
+      };
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -9244,7 +9541,7 @@ app.post('/mcp/dashboard', async (req, reply) => {
       id,
       result: {
         protocolVersion: body.params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: mcpServerCapabilities(),
         serverInfo: { name: 'remona-dashboard', version: '0.1.0' },
       },
     };
@@ -9252,10 +9549,18 @@ app.post('/mcp/dashboard', async (req, reply) => {
   if (method === 'notifications/initialized' || method === 'notifications/cancelled') return reply.code(202).send();
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
   if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_DASHBOARD_TOOLS } };
+  if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: mcpResources() } };
+  if (method === 'resources/read') {
+    try {
+      return { jsonrpc: '2.0', id, result: mcpReadResource(String(body.params?.uri || '')) };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: (err as Error).message } };
+    }
+  }
   if (method === 'tools/call') {
     const toolName = String(body.params?.name || '');
     const args = body.params?.arguments || {};
-    const writeTools = new Set(['create_link', 'request_change', 'request_demo', 'add_person', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector']);
+    const writeTools = new Set(['create_link', 'request_change', 'request_demo', 'add_person', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector', 'start_demo_conversation', 'send_demo_message', 'end_demo_conversation']);
     if (writeTools.has(toolName) && (req as any).apiScope === 'read') {
       return {
         jsonrpc: '2.0',
@@ -9284,7 +9589,7 @@ app.post('/mcp', async (req, reply) => {
       id,
       result: {
         protocolVersion: body.params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: mcpServerCapabilities(),
         serverInfo: { name: 'remona', version: '0.1.0' },
       },
     };
@@ -9294,10 +9599,18 @@ app.post('/mcp', async (req, reply) => {
   }
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
   if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+  if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: mcpResources() } };
+  if (method === 'resources/read') {
+    try {
+      return { jsonrpc: '2.0', id, result: mcpReadResource(String(body.params?.uri || '')) };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: (err as Error).message } };
+    }
+  }
   if (method === 'tools/call') {
     const toolName = body.params?.name;
     const args = body.params?.arguments || {};
-    const writeTools = new Set(['create_demo', 'update_demo', 'add_knowledge', 'add_image', 'update_finding', 'create_link', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector']);
+    const writeTools = new Set(['create_demo', 'update_demo', 'add_knowledge', 'add_image', 'update_finding', 'create_link', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector', 'start_demo_conversation', 'send_demo_message', 'end_demo_conversation']);
     if (writeTools.has(String(toolName)) && (req as any).apiScope === 'read') {
       return {
         jsonrpc: '2.0',
