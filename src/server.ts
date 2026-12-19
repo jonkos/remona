@@ -22,6 +22,8 @@ import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
 import { buildFunnel, buildFunnelCohorts, normalizeFunnelGroupBy } from './funnels.js';
 import { evaluateGoldenQuestions, normalizeGoldenQuestions } from './evals.js';
+import { generateHelpDocContent, helpDocEmbedSnippet, helpDocKindLabel, normalizeHelpDocKind, publicHelpDoc } from './help-docs.js';
+import { applyBuyerPanelQuestions, isBuyerPersonaId, listBuyerPersonas, runBuyerPanel } from './buyer-panel.js';
 import { sessionIntelligence } from './intelligence.js';
 import { buildLearningPlan } from './learning.js';
 import { buildRevenueAttribution } from './revenue.js';
@@ -30,6 +32,7 @@ import { generateFlow, mappedSteps } from './generator.js';
 import { checkScreenDrift, recordScreens } from './recorder.js';
 import { getVideoJob, listVideoJobs, resumeVideoJobs, retryVideoJob, startHighlightExport, startVideoExport, type VideoJob, videoQueueStatus } from './video.js';
 import { buildOpsOverview, buildLiveSessions, buildConversionAlerts, buildOpsQueue } from './ops.js';
+import { runSelfHeal, selfHealSnapshotMeta, type SelfHealResult } from './self-heal.js';
 import { MappedAgent } from './mapped-agent.js';
 import { readUrlsText } from './knowledge.js';
 import { syncKnowledgeConnector } from './connectors.js';
@@ -1583,6 +1586,7 @@ function mapSnakeToCamel(body: any): Record<string, any> {
     agent_mode: 'agentMode',
     listed: 'listed',
     golden_questions: 'goldenQuestions',
+    self_heal: 'selfHeal',
   };
   const known = new Set([
     'name',
@@ -1624,6 +1628,7 @@ function mapSnakeToCamel(body: any): Record<string, any> {
     'agentMode',
     'listed',
     'goldenQuestions',
+    'selfHeal',
     'marketplace',
     'qualify',
     'slug',
@@ -1729,6 +1734,15 @@ function validateFlowPatch(patch: Record<string, any>, teamId?: string): Record<
     }
     if (Object.keys(normalized).length && normalized.installs === undefined) normalized.installs = 0;
     out.marketplace = Object.keys(normalized).length ? normalized : null;
+  }
+  if (out.selfHeal !== undefined) {
+    if (out.selfHeal === null) {
+      out.selfHeal = undefined;
+    } else if (typeof out.selfHeal !== 'object' || Array.isArray(out.selfHeal)) {
+      throw new Error('selfHeal must be an object or null');
+    } else if (out.selfHeal.webhookUrl && !/^https?:\/\//i.test(String(out.selfHeal.webhookUrl))) {
+      throw new Error('selfHeal.webhookUrl must be a valid http(s) URL');
+    }
   }
   if (out.status !== undefined) {
     if (!['active', 'paused', 'archived'].includes(out.status)) {
@@ -5202,6 +5216,459 @@ app.get('/api/v1/demos/:demo/evals', async (req, reply) => {
   return goldenEvalPayload(flow);
 });
 
+
+app.get('/api/v1/demos/:demo/help-docs', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return helpDocsPayload(req, flow);
+});
+
+app.post('/api/v1/demos/:demo/help-docs/generate', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = generateHelpDocForFlow(req, flow, (req.body || {}) as any);
+  audit(req, 'help_doc.generated', `${flow.name}: ${doc.title} (${doc.kind})`);
+  return reply.code(201).send({ doc: helpDocPayload(req, doc), docs: helpDocsPayload(req, flow).docs });
+});
+
+app.post('/api/v1/demos/:demo/help-docs/:docId/publish', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'published', publishedAt: doc.publishedAt || new Date().toISOString() }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.post('/api/v1/demos/:demo/help-docs/:docId/unpublish', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'draft' }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.delete('/api/v1/demos/:demo/help-docs/:docId', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  store.deleteHelpDoc(doc.id, teamIdFor(req));
+  return { ok: true };
+});
+
+app.get('/api/v1/demos/:demo/self-heal', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return selfHealPayload(flow);
+});
+
+app.patch('/api/v1/demos/:demo/self-heal', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  try {
+    const patch = selfHealPatchFromBody((req.body || {}) as any);
+    const updated = store.updateFlow(flow.id, { selfHeal: { ...(flow.selfHeal || {}), ...patch } }, teamIdFor(req));
+    if (!updated) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+    return { ...selfHealPayload(updated), flow: updated };
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/v1/demos/:demo/self-heal/run', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const body = (req.body || {}) as any;
+  try {
+    const result = await runSelfHealWithAlerts(flow, {
+      ...(body.deep !== undefined ? { deep: Boolean(body.deep) } : {}),
+      ...(body.allowAutofix !== undefined ? { allowAutofix: Boolean(body.allowAutofix) } : {}),
+      ...(body.allowRepair !== undefined ? { allowRepair: Boolean(body.allowRepair) } : {}),
+      ...(body.allowRollback !== undefined ? { allowRollback: Boolean(body.allowRollback) } : {}),
+      ...(body.captureSnapshot !== undefined ? { captureSnapshot: Boolean(body.captureSnapshot) } : {}),
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 120) : 'manual self-heal run',
+    });
+    return selfHealRunPayload(result.flow, result);
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/v1/demos/:demo/self-heal/rollback', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const body = (req.body || {}) as any;
+  const snapshotId = String(body.snapshotId || '').trim();
+  const snapshot = snapshotId
+    ? store.getFlowSnapshot(snapshotId, flow.id, flow.teamId)
+    : store.listFlowSnapshots(flow.id, flow.teamId, 1)[0];
+  if (!snapshot) return reply.code(snapshotId ? 404 : 400).send({ error: snapshotId ? 'snapshot not found' : 'No healthy snapshot saved yet.' });
+  const restored = store.restoreFlowSnapshot(flow.id, snapshot.id, flow.teamId);
+  if (!restored) return reply.code(500).send({ error: 'Could not restore snapshot.' });
+  const nowIso = new Date().toISOString();
+  const updated = store.updateFlow(
+    flow.id,
+    {
+      selfHeal: {
+        ...(restored.selfHeal || {}),
+        lastRunAt: nowIso,
+        lastStatus: 'rolled_back',
+        lastMessage: `Manually rolled back to snapshot ${snapshot.id}.`,
+        lastAction: `rollback: ${snapshot.id}`,
+        lastRollbackAt: nowIso,
+      },
+    },
+    flow.teamId
+  );
+  const finalFlow = updated || restored;
+  return {
+    ...selfHealPayload(finalFlow),
+    flow: finalFlow,
+    rolledBackTo: snapshot.id,
+    snapshot: selfHealSnapshotMeta(snapshot),
+    report: await runDemoChecks(finalFlow, { deep: false }),
+  };
+});
+
+function selfHealPayload(flow: Flow) {
+  return {
+    flowId: flow.id,
+    demo: flow.slug || flow.token || flow.id,
+    selfHeal: {
+      enabled: false,
+      autoRepair: true,
+      autoRollback: true,
+      ...(flow.selfHeal || {}),
+    },
+    snapshots: store.listFlowSnapshots(flow.id, flow.teamId, 10).map(selfHealSnapshotMeta),
+    ...(flow.screenDrift ? { screenDrift: flow.screenDrift } : {}),
+  };
+}
+
+function selfHealPatchFromBody(body: any): Record<string, any> {
+  const patch: Record<string, any> = {};
+  for (const key of ['enabled', 'autoRepair', 'autoRollback', 'slack'] as const) {
+    if (body[key] !== undefined) patch[key] = Boolean(body[key]);
+  }
+  if (body.webhookUrl !== undefined) {
+    const raw = String(body.webhookUrl || '').trim();
+    if (raw) {
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        throw Object.assign(new Error('webhookUrl must be a valid http(s) URL'), { statusCode: 400 });
+      }
+      if (!/^https?:$/.test(parsed.protocol)) {
+        throw Object.assign(new Error('webhookUrl must be a valid http(s) URL'), { statusCode: 400 });
+      }
+    }
+    patch.webhookUrl = raw.slice(0, 500);
+  }
+  return patch;
+}
+
+async function notifySelfHealAlert(flow: Flow, result: SelfHealResult): Promise<SelfHealResult> {
+  const settings = flow.selfHeal || {};
+  const deliveries: string[] = [];
+  let ok = false;
+  const payload = {
+    event: 'remona.self_heal',
+    status: result.status,
+    demoId: flow.id,
+    demo: flow.slug || flow.token || flow.id,
+    name: flow.name,
+    message: result.message,
+    actions: result.actions,
+    health: result.report.health,
+    checkedAt: result.report.checkedAt,
+    at: new Date().toISOString(),
+  };
+  if (settings.webhookUrl) {
+    if (config.offline) {
+      deliveries.push('webhook skipped: offline mode');
+    } else {
+      try {
+        const res = await fetch(settings.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (res.ok) ok = true;
+        deliveries.push(`webhook ${res.ok ? 'ok' : 'failed'}: HTTP ${res.status}`);
+      } catch (err) {
+        deliveries.push(`webhook failed: ${(err as Error)?.message || String(err)}`.slice(0, 200));
+      }
+    }
+  }
+  if (settings.slack) {
+    if (slackConfigured()) {
+      const delivery = await postSlack(`Remona self-heal ${result.status} · ${flow.name}: ${result.message}`);
+      if (delivery.ok) ok = true;
+      deliveries.push(`slack ${delivery.ok ? 'ok' : 'failed'}: ${delivery.detail || 'no detail'}`);
+    } else {
+      deliveries.push('slack failed: SLACK_WEBHOOK_URL is not configured');
+    }
+  }
+  if (settings.webhookUrl || settings.slack) {
+    const latest = store.getFlow(flow.id) || flow;
+    const selfHeal = {
+      ...(latest.selfHeal || {}),
+      lastAlertAt: new Date().toISOString(),
+      lastAlertOk: ok,
+      lastAlertDetail: deliveries.join('; ').slice(0, 400),
+    };
+    const updated = store.updateFlow(flow.id, { selfHeal }, flow.teamId);
+    if (updated) result = { ...result, flow: updated };
+  }
+  return result;
+}
+
+async function runSelfHealWithAlerts(flow: Flow, opts: Parameters<typeof runSelfHeal>[1] = {}): Promise<SelfHealResult> {
+  const result = await runSelfHeal(flow, opts);
+  const finalResult = result.alertNeeded ? await notifySelfHealAlert(result.flow, result) : result;
+  return { ...finalResult, flow: store.getFlow(flow.id) || finalResult.flow };
+}
+
+function selfHealRunPayload(flow: Flow, result: SelfHealResult) {
+  return {
+    ...result,
+    flow: result.flow,
+    selfHeal: selfHealPayload(result.flow).selfHeal,
+    snapshots: selfHealPayload(result.flow).snapshots,
+  };
+}
+
+app.get('/api/flows/:id/self-heal', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return selfHealPayload(flow);
+});
+
+app.patch('/api/flows/:id/self-heal', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  try {
+    const patch = selfHealPatchFromBody((req.body || {}) as any);
+    const updated = store.updateFlow(flow.id, { selfHeal: { ...(flow.selfHeal || {}), ...patch } }, teamIdFor(req));
+    if (!updated) return reply.code(404).send({ error: 'flow not found' });
+    audit(req, 'flow.self_heal_updated', `${updated.name}: ${Object.keys(patch).join(', ') || 'no changes'}`);
+    return { ...selfHealPayload(updated), flow: updated };
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/flows/:id/self-heal/run', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const body = (req.body || {}) as any;
+  try {
+    const result = await runSelfHealWithAlerts(flow, {
+      ...(body.deep !== undefined ? { deep: Boolean(body.deep) } : {}),
+      ...(body.allowAutofix !== undefined ? { allowAutofix: Boolean(body.allowAutofix) } : {}),
+      ...(body.allowRepair !== undefined ? { allowRepair: Boolean(body.allowRepair) } : {}),
+      ...(body.allowRollback !== undefined ? { allowRollback: Boolean(body.allowRollback) } : {}),
+      ...(body.captureSnapshot !== undefined ? { captureSnapshot: Boolean(body.captureSnapshot) } : {}),
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 120) : 'manual self-heal run',
+    });
+    audit(req, 'flow.self_heal_run', `${result.flow.name}: ${result.status}${result.actions.length ? ` (${result.actions.join('; ')})` : ''}`.slice(0, 400));
+    return selfHealRunPayload(result.flow, result);
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/flows/:id/self-heal/snapshot', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const body = (req.body || {}) as any;
+  const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 120) : 'manual snapshot';
+  const captured = store.captureFlowSnapshot(flow, reason);
+  audit(req, 'flow.self_heal_snapshot', `${flow.name}: ${captured.snapshot.id}${captured.created ? ' (created)' : ' (unchanged)'}`);
+  return reply.code(captured.created ? 201 : 200).send({
+    ...selfHealPayload(flow),
+    snapshot: selfHealSnapshotMeta(captured.snapshot),
+    created: captured.created,
+  });
+});
+
+app.post('/api/flows/:id/self-heal/rollback', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const body = (req.body || {}) as any;
+  const snapshotId = String(body.snapshotId || '').trim();
+  const snapshot = snapshotId
+    ? store.getFlowSnapshot(snapshotId, flow.id, flow.teamId)
+    : store.listFlowSnapshots(flow.id, flow.teamId, 1)[0];
+  if (!snapshot) return reply.code(snapshotId ? 404 : 400).send({ error: snapshotId ? 'snapshot not found' : 'No healthy snapshot saved yet.' });
+  const restored = store.restoreFlowSnapshot(flow.id, snapshot.id, flow.teamId);
+  if (!restored) return reply.code(500).send({ error: 'Could not restore snapshot.' });
+  const nowIso = new Date().toISOString();
+  const updated = store.updateFlow(
+    flow.id,
+    {
+      selfHeal: {
+        ...(restored.selfHeal || {}),
+        lastRunAt: nowIso,
+        lastStatus: 'rolled_back',
+        lastMessage: `Manually rolled back to snapshot ${snapshot.id}.`,
+        lastAction: `rollback: ${snapshot.id}`,
+        lastRollbackAt: nowIso,
+      },
+    },
+    flow.teamId
+  );
+  const finalFlow = updated || restored;
+  audit(req, 'flow.self_heal_rollback', `${finalFlow.name}: ${snapshot.id}`);
+  return {
+    ...selfHealPayload(finalFlow),
+    flow: finalFlow,
+    rolledBackTo: snapshot.id,
+    snapshot: selfHealSnapshotMeta(snapshot),
+    report: await runDemoChecks(finalFlow, { deep: false }),
+  };
+});
+
+let selfHealSchedulerRunning = false;
+
+async function runScheduledSelfHeal() {
+  if (selfHealSchedulerRunning) return { busy: true, checked: 0, results: [] as Array<{ flowId: string; status: string }> };
+  selfHealSchedulerRunning = true;
+  const results: Array<{ flowId: string; status: string }> = [];
+  try {
+    for (const team of store.listTeams()) {
+      for (const flow of store.listFlows(false, team.id)) {
+        if (!flow.selfHeal?.enabled || flow.status !== 'active') continue;
+        try {
+          const fresh = store.getFlow(flow.id, team.id) || flow;
+          const result = await runSelfHealWithAlerts(fresh, { deep: true, reason: 'scheduled self-heal' });
+          results.push({ flowId: flow.id, status: result.status });
+        } catch (err) {
+          app.log.error({ err, flowId: flow.id }, 'self-heal scheduled check failed');
+          const failed = store.updateFlow(
+            flow.id,
+            {
+              selfHeal: {
+                ...(flow.selfHeal || {}),
+                lastRunAt: new Date().toISOString(),
+                lastStatus: 'broken',
+                lastMessage: `Scheduled self-heal failed: ${(err as Error)?.message || String(err)}`.slice(0, 400),
+              },
+            },
+            team.id
+          );
+          if (failed) results.push({ flowId: flow.id, status: 'error' });
+        }
+      }
+    }
+  } finally {
+    selfHealSchedulerRunning = false;
+  }
+  return { busy: false, checked: results.length, results };
+}
+
+app.get('/api/v1/demos/:demo/buyer-panel', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return buyerPanelPayload(flow);
+});
+
+app.post('/api/v1/demos/:demo/buyer-panel/runs', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return createBuyerPanelRun(req, reply, flow);
+});
+
+app.post('/api/v1/demos/:demo/buyer-panel/apply', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return applyBuyerPanelRunQuestions(req, reply, flow);
+});
+
+function buyerPanelPayload(flow: Flow) {
+  const runs = store.listBuyerPanelRuns(flow.id, flow.teamId, 10);
+  return {
+    demo: flow.slug || flow.token || flow.id,
+    flowId: flow.id,
+    personas: listBuyerPersonas(),
+    runs,
+    latest: runs[0] || null,
+  };
+}
+
+async function createBuyerPanelRun(req: any, reply: any, flow: Flow) {
+  const body = (req.body || {}) as any;
+  const personaIds = Array.isArray(body.personaIds)
+    ? body.personaIds.map((id: any) => String(id)).filter((id: string) => isBuyerPersonaId(id))
+    : undefined;
+  if (Array.isArray(body.personaIds) && body.personaIds.length && !(personaIds && personaIds.length)) {
+    return bad(reply, 'Select at least one valid buyer persona.');
+  }
+  const run = await runBuyerPanel(flow, {
+    ...(personaIds && personaIds.length ? { personaIds } : {}),
+    useLlm: body.useLlm !== false,
+    teamId: flow.teamId,
+  });
+  store.addBuyerPanelRun(run);
+  audit(req, 'flow.buyer_panel_run', `${flow.name}: ${run.personas.length} personas, score ${run.score}%, ${run.gaps.length} gaps`);
+  return reply.code(201).send({ run, panel: buyerPanelPayload(flow) });
+}
+
+async function applyBuyerPanelRunQuestions(req: any, reply: any, flow: Flow) {
+  const body = (req.body || {}) as any;
+  const runId = String(body.runId || '').trim();
+  const run = runId ? store.getBuyerPanelRun(runId, flow.id) : store.listBuyerPanelRuns(flow.id, flow.teamId, 1)[0];
+  if (!run) return reply.code(runId ? 404 : 400).send({ error: runId ? 'buyer panel run not found' : 'Run the buyer panel first.' });
+  const includeGaps = Boolean(body.includeGaps);
+  const result = applyBuyerPanelQuestions(flow, run, includeGaps);
+  const updated = store.updateFlow(flow.id, { goldenQuestions: result.goldenQuestions }, flow.teamId);
+  if (!updated) return reply.code(404).send({ error: 'flow not found' });
+  audit(req, 'flow.buyer_panel_questions_applied', `${flow.name}: +${result.added} golden questions`);
+  return {
+    flow: updated,
+    goldenQuestions: result.goldenQuestions,
+    added: result.added,
+    skipped: result.skipped,
+    runId: run.id,
+  };
+}
+
+app.get('/api/flows/:id/buyer-panel', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return buyerPanelPayload(flow);
+});
+
+app.post('/api/flows/:id/buyer-panel/runs', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return createBuyerPanelRun(req, reply, flow);
+});
+
+app.post('/api/flows/:id/buyer-panel/apply', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return applyBuyerPanelRunQuestions(req, reply, flow);
+});
+
 async function applyAutofixForFlow(flow: Flow, teamId?: string, req?: any) {
   const result = applyDemoAutofixes(flow);
   if (!result.applied.length) {
@@ -6734,6 +7201,156 @@ app.post('/api/ops/queue/email/:id/:kind/retry', async (req, reply) => {
 app.post('/api/ops/queue/crm/:id/retry', async (req, reply) => {
   if (!requireStaff(req, reply)) return;
   return retryQueueCrmAction(req, reply);
+});
+
+/* ------------------------------ help center docs ------------------------------ */
+
+function helpDocPayload(req: any, doc: import('./types.js').HelpDoc) {
+  const base = baseFor(req);
+  return {
+    ...doc,
+    typeLabel: helpDocKindLabel(doc.kind),
+    publicUrl: `${base}/help/${encodeURIComponent(doc.slug)}`,
+    embedUrl: `${base}/help/${encodeURIComponent(doc.slug)}?embed=1`,
+    embedSnippet: helpDocEmbedSnippet(base, doc.slug, doc.title),
+  };
+}
+
+function helpDocsPayload(req: any, flow: Flow) {
+  return {
+    demo: flow.slug || flow.token || flow.id,
+    flowId: flow.id,
+    docs: store.listHelpDocs(flow.id, teamIdFor(req)).map((doc) => helpDocPayload(req, doc)),
+  };
+}
+
+function generateHelpDocForFlow(req: any, flow: Flow, body: any) {
+  const kind = normalizeHelpDocKind(body?.kind);
+  const useTranscripts = body?.useTranscripts !== false;
+  const sessions = useTranscripts
+    ? store
+        .allSessions(teamIdFor(req))
+        .filter((session) => session.flowId === flow.id && !session.team)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, 200)
+    : [];
+  const generated = generateHelpDocContent(flow, {
+    kind,
+    ...(typeof body?.title === 'string' && body.title.trim() ? { title: body.title.trim().slice(0, 200) } : {}),
+    useTranscripts,
+    sessions,
+  });
+  const publish = body?.publish === true;
+  const doc = store.createHelpDoc({
+    flowId: flow.id,
+    teamId: flow.teamId,
+    title: generated.title,
+    kind: generated.kind,
+    summary: generated.summary,
+    sections: generated.sections,
+    steps: generated.steps,
+    faq: generated.faq,
+    ...(generated.language ? { language: generated.language } : {}),
+    status: publish ? 'published' : 'draft',
+    ...(publish ? { publishedAt: new Date().toISOString() } : {}),
+    generatedFrom: generated.generatedFrom,
+  });
+  return doc;
+}
+
+app.get('/api/flows/:id/help-docs', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return helpDocsPayload(req, flow);
+});
+
+app.post('/api/flows/:id/help-docs/generate', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const doc = generateHelpDocForFlow(req, flow, (req.body || {}) as any);
+  audit(req, 'help_doc.generated', `${flow.name}: ${doc.title} (${doc.kind}, ${doc.faq.length} FAQ)`);
+  return reply.code(201).send({ doc: helpDocPayload(req, doc), docs: helpDocsPayload(req, flow).docs });
+});
+
+app.get('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, doc) };
+});
+
+app.patch('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const body = (req.body || {}) as any;
+  const patch: Record<string, any> = {};
+  if (body.title !== undefined) {
+    const title = String(body.title || '').trim().slice(0, 200);
+    if (!title) return bad(reply, 'title is required');
+    patch.title = title;
+  }
+  if (body.kind !== undefined) patch.kind = normalizeHelpDocKind(body.kind);
+  if (body.summary !== undefined) patch.summary = String(body.summary || '').slice(0, 1200);
+  if (body.sections !== undefined) {
+    if (!Array.isArray(body.sections)) return bad(reply, 'sections must be a list');
+    patch.sections = body.sections;
+  }
+  if (body.steps !== undefined) {
+    if (!Array.isArray(body.steps)) return bad(reply, 'steps must be a list');
+    patch.steps = body.steps;
+  }
+  if (body.faq !== undefined) {
+    if (!Array.isArray(body.faq)) return bad(reply, 'faq must be a list');
+    patch.faq = body.faq;
+  }
+  if (body.language !== undefined) patch.language = String(body.language || '').slice(0, 20);
+  const updated = store.updateHelpDoc(doc.id, patch, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.updated', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.delete('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const ok = store.deleteHelpDoc(doc.id, teamIdFor(req));
+  if (ok) audit(req, 'help_doc.deleted', doc.title);
+  return ok ? { ok: true } : reply.code(404).send({ error: 'help doc not found' });
+});
+
+app.post('/api/help-docs/:id/publish', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(
+    doc.id,
+    { status: 'published', publishedAt: doc.publishedAt || new Date().toISOString() },
+    teamIdFor(req)
+  );
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.published', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.post('/api/help-docs/:id/unpublish', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'draft' }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.unpublished', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.get('/api/public/help/:slug', async (req, reply) => {
+  const doc = store.getHelpDocBySlug(String((req.params as any).slug || ''));
+  if (!doc || doc.status !== 'published') return reply.code(404).send({ error: 'help doc not found' });
+  const viewed = store.incrementHelpDocViews(doc.id) || doc;
+  const flow = store.getFlow(doc.flowId);
+  return {
+    doc: publicHelpDoc(viewed),
+    demo:
+      flow && flow.status === 'active'
+        ? { slug: flow.slug || flow.token, name: flow.name, product: flow.product || flow.name, url: `/d/${encodeURIComponent(flow.slug || flow.token)}` }
+        : null,
+  };
 });
 
 /* ------------------------------ API v1 ------------------------------ */
@@ -8781,6 +9398,11 @@ const reportTimer = setInterval(() => {
   void runDueReports().catch((err) => app.log.error({ err }, 'scheduled report scheduler failed'));
 }, config.reportIntervalMs);
 if (typeof reportTimer.unref === 'function') reportTimer.unref();
+
+const selfHealTimer = setInterval(() => {
+  void runScheduledSelfHeal().catch((err) => app.log.error({ err }, 'self-heal scheduler failed'));
+}, config.selfHealIntervalMs);
+if (typeof selfHealTimer.unref === 'function') selfHealTimer.unref();
 {
   const retentionTimer = setInterval(() => {
     try {

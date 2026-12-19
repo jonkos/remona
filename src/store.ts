@@ -54,6 +54,10 @@ import type {
   MarketplaceAuthorProfile,
   MarketplaceReview,
   MarketplaceCollection,
+  HelpDoc,
+  FlowSelfHeal,
+  FlowSnapshot,
+  BuyerPanelRun,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
@@ -84,6 +88,9 @@ type Db = {
   meetings: Meeting[];
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
+  helpDocs: HelpDoc[];
+  flowSnapshots: FlowSnapshot[];
+  buyerPanelRuns: BuyerPanelRun[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -135,6 +142,9 @@ const COLLECTION_KEYS: Record<string, string> = {
   meetings: 'id',
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
+  helpDocs: 'id',
+  flowSnapshots: 'id',
+  buyerPanelRuns: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -1059,6 +1069,110 @@ function normalizeAb(raw: unknown): FlowAb | undefined {
   };
 }
 
+function helpSlugify(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+export function normalizeHelpDoc(raw: any): HelpDoc | null {
+  if (!raw || typeof raw !== 'object' || !raw.id || !raw.flowId) return null;
+  const kind = ['article', 'onboarding', 'faq'].includes(raw.kind) ? raw.kind : 'article';
+  const sections = (Array.isArray(raw.sections) ? raw.sections : [])
+    .filter((section: any) => section && (section.heading || section.body))
+    .slice(0, 40)
+    .map((section: any, index: number) => ({
+      id: String(section.id || `section-${index + 1}`),
+      heading: String(section.heading || '').slice(0, 200),
+      body: String(section.body || '').slice(0, 6000),
+      ...(Array.isArray(section.bullets)
+        ? { bullets: section.bullets.map((item: any) => String(item || '').slice(0, 400)).filter(Boolean).slice(0, 20) }
+        : {}),
+    }));
+  const steps = (Array.isArray(raw.steps) ? raw.steps : [])
+    .filter((step: any) => step && (step.title || step.body))
+    .slice(0, 40)
+    .map((step: any, index: number) => ({
+      id: String(step.id || `step-${index + 1}`),
+      title: String(step.title || '').slice(0, 200),
+      body: String(step.body || '').slice(0, 3000),
+      ...(step.screenId ? { screenId: String(step.screenId).slice(0, 80) } : {}),
+      ...(step.image ? { image: String(step.image).slice(0, 1000) } : {}),
+      ...(step.caption ? { caption: String(step.caption).slice(0, 1000) } : {}),
+    }));
+  const faq = (Array.isArray(raw.faq) ? raw.faq : [])
+    .filter((item: any) => item && item.question && item.answer)
+    .slice(0, 100)
+    .map((item: any) => ({
+      question: String(item.question).slice(0, 500),
+      answer: String(item.answer).slice(0, 4000),
+      ...(['golden', 'transcript', 'knowledge', 'starter'].includes(item.source) ? { source: item.source } : {}),
+    }));
+  return {
+    id: String(raw.id),
+    flowId: String(raw.flowId),
+    teamId: String(raw.teamId || DEFAULT_TEAM_ID),
+    slug: helpSlugify(raw.slug || raw.title || 'help-doc') || String(raw.id),
+    title: String(raw.title || 'Help doc').slice(0, 200),
+    kind,
+    summary: String(raw.summary || '').slice(0, 1200),
+    sections,
+    steps,
+    faq,
+    status: raw.status === 'published' ? 'published' : 'draft',
+    ...(raw.language ? { language: String(raw.language).slice(0, 20) } : {}),
+    ...(raw.generatedFrom && typeof raw.generatedFrom === 'object'
+      ? {
+          generatedFrom: {
+            screens: Math.max(0, Number(raw.generatedFrom.screens) || 0),
+            steps: Math.max(0, Number(raw.generatedFrom.steps) || 0),
+            knowledgeChars: Math.max(0, Number(raw.generatedFrom.knowledgeChars) || 0),
+            sessions: Math.max(0, Number(raw.generatedFrom.sessions) || 0),
+            goldenQuestions: Math.max(0, Number(raw.generatedFrom.goldenQuestions) || 0),
+            transcriptQuestions: Math.max(0, Number(raw.generatedFrom.transcriptQuestions) || 0),
+            at: String(raw.generatedFrom.at || now()),
+          },
+        }
+      : {}),
+    viewCount: Math.max(0, Math.round(Number(raw.viewCount) || 0)),
+    createdAt: String(raw.createdAt || now()),
+    updatedAt: String(raw.updatedAt || raw.createdAt || now()),
+    ...(raw.publishedAt ? { publishedAt: String(raw.publishedAt) } : {}),
+  };
+}
+
+function normalizeSelfHeal(raw: any): FlowSelfHeal | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: FlowSelfHeal = {};
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  if (raw.autoRepair !== undefined) out.autoRepair = Boolean(raw.autoRepair);
+  if (raw.autoRollback !== undefined) out.autoRollback = Boolean(raw.autoRollback);
+  if (raw.webhookUrl !== undefined) {
+    const value = String(raw.webhookUrl || '').trim().slice(0, 500);
+    if (value && /^https?:\/\//i.test(value)) out.webhookUrl = value;
+  }
+  if (raw.slack !== undefined) out.slack = Boolean(raw.slack);
+  if (raw.lastRunAt) out.lastRunAt = String(raw.lastRunAt);
+  if (['healthy', 'degraded', 'healed', 'rolled_back', 'broken'].includes(raw.lastStatus)) {
+    out.lastStatus = raw.lastStatus as FlowSelfHeal['lastStatus'];
+  }
+  if (raw.lastMessage) out.lastMessage = String(raw.lastMessage).slice(0, 600);
+  if (raw.lastAction) out.lastAction = String(raw.lastAction).slice(0, 300);
+  if (raw.lastHealAt) out.lastHealAt = String(raw.lastHealAt);
+  if (raw.lastRollbackAt) out.lastRollbackAt = String(raw.lastRollbackAt);
+  if (raw.lastAlertAt) out.lastAlertAt = String(raw.lastAlertAt);
+  if (raw.lastAlertOk !== undefined) out.lastAlertOk = Boolean(raw.lastAlertOk);
+  if (raw.lastAlertDetail) out.lastAlertDetail = String(raw.lastAlertDetail).slice(0, 400);
+  if (raw.consecutiveFailures !== undefined) {
+    out.consecutiveFailures = Math.max(0, Math.round(Number(raw.consecutiveFailures) || 0));
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function normalizeFlow(raw: Partial<Flow> & { id: string; name?: string; targetUrl?: string }): Flow {
   const id = raw.id;
   const name = raw.name || 'Product demo';
@@ -1439,6 +1553,43 @@ function load(): Db {
             createdAt: String(collection.createdAt || now()),
             ...(collection.updatedAt ? { updatedAt: String(collection.updatedAt) } : {}),
           })) as MarketplaceCollection[]
+      : [],
+    helpDocs: Array.isArray(loaded?.helpDocs)
+      ? (loaded!.helpDocs as any[]).map((doc) => normalizeHelpDoc(doc)).filter((doc): doc is HelpDoc => Boolean(doc))
+      : [],
+    flowSnapshots: Array.isArray(loaded?.flowSnapshots)
+      ? (loaded!.flowSnapshots as any[])
+          .filter((snapshot) => snapshot && snapshot.id && snapshot.flowId)
+          .map((snapshot) => ({
+            id: String(snapshot.id),
+            flowId: String(snapshot.flowId),
+            teamId: String(snapshot.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(snapshot.createdAt || now()),
+            reason: String(snapshot.reason || 'healthy snapshot').slice(0, 200),
+            ...(snapshot.healthScore !== undefined ? { healthScore: Number(snapshot.healthScore) || 0 } : {}),
+            ...(snapshot.healthGrade ? { healthGrade: String(snapshot.healthGrade).slice(0, 4) } : {}),
+            data: snapshot.data && typeof snapshot.data === 'object' ? snapshot.data : {},
+          })) as FlowSnapshot[]
+      : [],
+    buyerPanelRuns: Array.isArray(loaded?.buyerPanelRuns)
+      ? (loaded!.buyerPanelRuns as any[])
+          .filter((run) => run && run.id && run.flowId)
+          .map((run) => ({
+            ...run,
+            id: String(run.id),
+            flowId: String(run.flowId),
+            teamId: String(run.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(run.createdAt || now()),
+            mode: run.mode === 'llm' ? 'llm' : 'heuristic',
+            personaIds: Array.isArray(run.personaIds) ? run.personaIds.map((id: any) => String(id)) : [],
+            personas: Array.isArray(run.personas) ? run.personas : [],
+            score: Number(run.score) || 0,
+            answerScore: Number(run.answerScore) || 0,
+            persuasionScore: Number(run.persuasionScore) || 0,
+            gaps: Array.isArray(run.gaps) ? run.gaps : [],
+            suggestedQuestions: Array.isArray(run.suggestedQuestions) ? run.suggestedQuestions : [],
+            summary: String(run.summary || ''),
+          })) as BuyerPanelRun[]
       : [],
     oauthClients: Array.isArray(loaded?.oauthClients)
       ? (loaded!.oauthClients as any[]).filter((c) => c && c.id).map((c) => ({
@@ -3454,6 +3605,211 @@ export function deleteMarketplaceCollection(id: string): boolean {
   d.marketplaceCollections.splice(idx, 1);
   save();
   return true;
+}
+
+/* ---------------- help center docs ---------------- */
+
+function uniqueHelpSlug(base: string, excludeId?: string): string {
+  const root = helpSlugify(base) || 'help-doc';
+  const existing = new Set(
+    load()
+      .helpDocs.filter((doc) => doc.id !== excludeId)
+      .map((doc) => doc.slug.toLowerCase())
+  );
+  if (!existing.has(root)) return root;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${root}-${i}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${root}-${randomToken(5)}`;
+}
+
+export function listHelpDocs(flowId?: string, teamId?: string, limit = 200): HelpDoc[] {
+  return [...load().helpDocs]
+    .filter((doc) => (!flowId || doc.flowId === flowId) && (!teamId || doc.teamId === teamId))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .slice(0, Math.max(1, Math.min(500, limit)));
+}
+
+export function getHelpDoc(id: string, teamId?: string): HelpDoc | undefined {
+  const doc = load().helpDocs.find((item) => item.id === id);
+  if (!doc) return undefined;
+  if (teamId && doc.teamId !== teamId) return undefined;
+  return doc;
+}
+
+export function getHelpDocBySlug(slug: string, teamId?: string): HelpDoc | undefined {
+  const key = String(slug || '').toLowerCase();
+  const doc = load().helpDocs.find((item) => item.slug.toLowerCase() === key);
+  if (!doc) return undefined;
+  if (teamId && doc.teamId !== teamId) return undefined;
+  return doc;
+}
+
+export function createHelpDoc(input: Omit<HelpDoc, 'id' | 'slug' | 'viewCount' | 'createdAt' | 'updatedAt'> & { slug?: string }): HelpDoc {
+  const d = load();
+  const doc: HelpDoc = {
+    ...input,
+    id: randomUUID().slice(0, 12),
+    slug: uniqueHelpSlug(input.slug || input.title || 'help-doc'),
+    viewCount: 0,
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  d.helpDocs.push(doc);
+  if (d.helpDocs.length > 2000) d.helpDocs = d.helpDocs.slice(-2000);
+  save();
+  return doc;
+}
+
+export function updateHelpDoc(
+  id: string,
+  patch: Partial<Pick<HelpDoc, 'title' | 'kind' | 'summary' | 'sections' | 'steps' | 'faq' | 'language' | 'status' | 'publishedAt' | 'generatedFrom'>>,
+  teamId?: string
+): HelpDoc | undefined {
+  const doc = getHelpDoc(id, teamId);
+  if (!doc) return undefined;
+  const merged = normalizeHelpDoc({ ...doc, ...patch, updatedAt: now() });
+  if (!merged) return undefined;
+  merged.slug = doc.slug;
+  merged.id = doc.id;
+  merged.flowId = doc.flowId;
+  merged.teamId = doc.teamId;
+  merged.createdAt = doc.createdAt;
+  merged.updatedAt = now();
+  const d = load();
+  const index = d.helpDocs.findIndex((item) => item.id === id);
+  if (index === -1) return undefined;
+  d.helpDocs[index] = merged;
+  save();
+  return merged;
+}
+
+export function deleteHelpDoc(id: string, teamId?: string): boolean {
+  const d = load();
+  const index = d.helpDocs.findIndex((doc) => doc.id === id && (!teamId || doc.teamId === teamId));
+  if (index === -1) return false;
+  d.helpDocs.splice(index, 1);
+  save();
+  return true;
+}
+
+export function incrementHelpDocViews(id: string): HelpDoc | undefined {
+  const doc = getHelpDoc(id);
+  if (!doc) return undefined;
+  doc.viewCount = Math.max(0, Number(doc.viewCount) || 0) + 1;
+  doc.updatedAt = doc.updatedAt;
+  save();
+  return doc;
+}
+
+/* ---------------- self-heal snapshots ---------------- */
+
+const SNAPSHOT_FIELDS = [
+  'name',
+  'product',
+  'goal',
+  'opening',
+  'headline',
+  'targetUrl',
+  'allowedOrigins',
+  'knowledge',
+  'screens',
+  'steps',
+  'branches',
+  'links',
+  'sandbox',
+  'maxMinutes',
+  'maxSessionsPerDay',
+  'language',
+  'goldenQuestions',
+] as const;
+
+function snapshotFlowData(flow: Flow): Partial<Flow> {
+  const data: Partial<Flow> = {};
+  const source = flow as any;
+  for (const field of SNAPSHOT_FIELDS) {
+    if (source[field] !== undefined) (data as any)[field] = JSON.parse(JSON.stringify(source[field]));
+  }
+  return data;
+}
+
+export function captureFlowSnapshot(
+  flow: Flow,
+  reason = 'healthy snapshot',
+  health?: { score?: number; grade?: string }
+): { snapshot: FlowSnapshot; created: boolean } {
+  const d = load();
+  const data = snapshotFlowData(flow);
+  const latest = [...d.flowSnapshots]
+    .filter((snapshot) => snapshot.flowId === flow.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  if (latest && JSON.stringify(latest.data) === JSON.stringify(data)) {
+    return { snapshot: latest, created: false };
+  }
+  const snapshot: FlowSnapshot = {
+    id: randomUUID().slice(0, 12),
+    flowId: flow.id,
+    teamId: flow.teamId,
+    createdAt: now(),
+    reason: String(reason || 'healthy snapshot').slice(0, 200),
+    ...(health?.score !== undefined ? { healthScore: health.score } : {}),
+    ...(health?.grade ? { healthGrade: health.grade } : {}),
+    data,
+  };
+  d.flowSnapshots.push(snapshot);
+  const related = d.flowSnapshots
+    .filter((item) => item.flowId === flow.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const keep = new Set(related.slice(0, 3).map((item) => item.id));
+  d.flowSnapshots = d.flowSnapshots.filter((item) => item.flowId !== flow.id || keep.has(item.id));
+  save();
+  return { snapshot, created: true };
+}
+
+export function listFlowSnapshots(flowId: string, teamId?: string, limit = 10): FlowSnapshot[] {
+  return load()
+    .flowSnapshots.filter((snapshot) => snapshot.flowId === flowId && (!teamId || snapshot.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(20, limit)));
+}
+
+export function getFlowSnapshot(id: string, flowId?: string, teamId?: string): FlowSnapshot | undefined {
+  const snapshot = load().flowSnapshots.find((item) => item.id === id);
+  if (!snapshot) return undefined;
+  if (flowId && snapshot.flowId !== flowId) return undefined;
+  if (teamId && snapshot.teamId !== teamId) return undefined;
+  return snapshot;
+}
+
+export function restoreFlowSnapshot(flowId: string, snapshotId: string, teamId?: string): Flow | undefined {
+  const snapshot = getFlowSnapshot(snapshotId, flowId, teamId);
+  if (!snapshot) return undefined;
+  return updateFlow(flowId, snapshot.data, teamId);
+}
+
+/* ---------------- AI buyer panel runs ---------------- */
+
+export function addBuyerPanelRun(run: BuyerPanelRun): BuyerPanelRun {
+  const d = load();
+  d.buyerPanelRuns.push(run);
+  if (d.buyerPanelRuns.length > 2000) d.buyerPanelRuns = d.buyerPanelRuns.slice(-2000);
+  save();
+  return run;
+}
+
+export function getBuyerPanelRun(id: string, flowId?: string): BuyerPanelRun | undefined {
+  const run = load().buyerPanelRuns.find((item) => item.id === id);
+  if (!run) return undefined;
+  if (flowId && run.flowId !== flowId) return undefined;
+  return run;
+}
+
+export function listBuyerPanelRuns(flowId: string, teamId?: string, limit = 10): BuyerPanelRun[] {
+  return load()
+    .buyerPanelRuns.filter((run) => run.flowId === flowId && (!teamId || run.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(50, limit)));
 }
 
 /* ---------------- MCP OAuth 2.0 ---------------- */
