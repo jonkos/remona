@@ -397,6 +397,9 @@ Set `LLM_API_KEY` (and optionally `REMONA_API_KEY`) in the shell or a `.env` nex
 pnpm self-check      # checks Node/build/browser/ffmpeg/qrencode + running /api/health
 pnpm backup          # tars DATA_DIR into backups/remona-data-YYYYmmdd-HHmmss.tar.gz
 pnpm restore backups/remona-data-...tar.gz   # stop the server first; existing data is moved aside
+pnpm video:worker    # optional external video/highlight render worker (REMONA_VIDEO_WORKER=external)
+pnpm meeting:worker  # optional external meeting browser worker (REMONA_MEETING_WORKER=external + Postgres)
+pnpm tts:worker      # optional external local TTS worker (REMONA_TTS_WORKER_URL on the web process)
 ```
 
 `pnpm self-check` can also target another instance: `node scripts/self-check.mjs --url=https://remona.example` (or `--offline` to check local tools only).
@@ -412,7 +415,7 @@ pnpm test
 
 ## Current limitations / next phase
 
-- **Storage scaling limits** — with `DATABASE_URL`, `opendemo_state` is the shared state row with revision polling and optimistic conflict merge (normalized `remona_*` tables are still a read-model mirror; `REMONA_PG_REQUIRED=on` refuses startup if Postgres is unavailable). Media is local with an optional S3/R2 mirror + read-through for images/recordings/videos/captions; TTS audio/voice files remain local. Request tracing uses `x-request-id`, captured errors include the request id and duration, and an optional alert webhook reports 5xx errors (`REMONA_ALERT_WEBHOOK_URL`). Video/highlight renders have a durable queue and external worker (`pnpm video:worker`), and the meeting bot can run in an external worker (`REMONA_MEETING_WORKER=external` + `pnpm meeting:worker`, shared Postgres); live demo browser sessions, TTS and session recordings still run in the Node process.
+- **Storage scaling limits** — with `DATABASE_URL`, `opendemo_state` is the shared state row with revision polling and optimistic conflict merge (normalized `remona_*` tables are still a read-model mirror; `REMONA_PG_REQUIRED=on` refuses startup if Postgres is unavailable). Media is local with an optional S3/R2 mirror + read-through for images/recordings/videos/captions; TTS audio/voice files remain local. Request tracing uses `x-request-id`, captured errors include the request id and duration, and an optional alert webhook reports 5xx errors (`REMONA_ALERT_WEBHOOK_URL`). Video/highlight renders have a durable queue and external worker (`pnpm video:worker`), the meeting bot can run in an external worker (`REMONA_MEETING_WORKER=external` + `pnpm meeting:worker`, shared Postgres), and local TTS can be moved to an external HTTP worker (`pnpm tts:worker`, `REMONA_TTS_WORKER_URL`, see `docs/TTS-WORKER.md`); live demo browser sessions and session recordings still run in the Node process.
 - **Meeting bot limits** — scheduled browser auto-join is implemented (fills display name, clicks join, stays) with optional chat posting, TTS microphone greeting, screen-share request and opt-in WebRTC audio capture → Whisper/cloud STT transcript, summary and handoff delivery; meeting audio capture depends on the platform exposing remote WebRTC tracks, media/control selectors are platform-dependent, and waiting rooms or SSO-gated meetings may require host admission/credentials.
 - **Connectors** — knowledge connectors (GitHub/Notion/Zendesk/Confluence/GitBook) and CRM connectors (HubSpot/Pipedrive/Salesforce/Intercom/monday.com) work; installable Slack/Teams apps and provider OAuth browser flows are not built.
 - **Auth** — password accounts, invites, password reset, multi-workspace roles, trusted reverse-proxy SSO header hook and OIDC login with `google`/`microsoft` presets (plus any generic OIDC provider) are implemented; email one-time-code sign-in is not.

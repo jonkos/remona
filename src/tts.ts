@@ -729,12 +729,33 @@ async function synthesizeNow(
 
 let queue: Promise<unknown> = Promise.resolve();
 
-/** Serialized so concurrent messages do not start several TTS processes at once. */
-export function synthesize(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
+/** Serialized local/cloud synthesis in this process; used by both inline mode and the TTS worker itself. */
+export function synthesizeLocal(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
   const task = () => synthesizeNow(text, language, voiceProfileId);
   const next = queue.then(task, task);
   queue = next.catch(() => {});
   return next;
+}
+
+async function synthesizeRemote(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
+  const res = await fetch(`${config.ttsWorkerUrl}/synthesize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, language, voiceProfileId }),
+    signal: AbortSignal.timeout(180_000),
+  });
+  if (!res.ok) {
+    const body = await res.text().catch(() => '');
+    throw new Error(`TTS worker HTTP ${res.status}: ${body.slice(0, 200)}`);
+  }
+  const data = (await res.json()) as TtsAudio | null;
+  return data || null;
+}
+
+/** Synthesize through an external TTS worker when REMONA_TTS_WORKER_URL is configured, otherwise in-process. */
+export function synthesize(text: string, language: string, voiceProfileId?: string): Promise<TtsAudio | null> {
+  if (config.ttsWorkerUrl) return synthesizeRemote(text, language, voiceProfileId);
+  return synthesizeLocal(text, language, voiceProfileId);
 }
 
 /** Where cached audio files live (used by the /audio/:name route). */

@@ -15,6 +15,7 @@
     "start": "node dist/server.js",
     "video:worker": "node dist/video-worker.js",
     "meeting:worker": "node dist/meeting-worker.js",
+    "tts:worker": "node dist/tts-worker.js",
     "test": "node --test tests/*.test.mjs",
     "test:postgres": "node --test tests/postgres.test.mjs",
     "test:e2e": "node --test tests/hotspot-editor.test.mjs tests/editor-ux.test.mjs tests/admin-ux.test.mjs tests/accessibility.test.mjs tests/share-kit.test.mjs tests/branching-demo.test.mjs tests/widget-ptt.test.mjs tests/shadow-dom.test.mjs",

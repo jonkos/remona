@@ -41,6 +41,10 @@ export const config = {
   root,
   offline,
   port: Number(process.env.PORT || 8787),
+  /** Optional external TTS worker HTTP service (see src/tts-worker.ts). */
+  ttsWorkerUrl: String(process.env.REMONA_TTS_WORKER_URL || '').trim().replace(/\/$/, ''),
+  ttsWorkerPort: Math.max(1, Math.min(65535, Number(process.env.REMONA_TTS_WORKER_PORT || 8797))),
+  ttsWorkerHost: String(process.env.REMONA_TTS_WORKER_HOST || '127.0.0.1'),
   host: process.env.HOST || '127.0.0.1',
   dataDir,
   databaseUrl: process.env.DATABASE_URL || '',
