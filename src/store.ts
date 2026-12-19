@@ -51,6 +51,7 @@ import type {
   MarketplaceAuthorProfile,
   MarketplaceReview,
   MarketplaceCollection,
+  BuyerPanelRun,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
@@ -81,6 +82,7 @@ type Db = {
   meetings: Meeting[];
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
+  buyerPanelRuns: BuyerPanelRun[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -132,6 +134,7 @@ const COLLECTION_KEYS: Record<string, string> = {
   meetings: 'id',
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
+  buyerPanelRuns: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -1389,6 +1392,26 @@ function load(): Db {
             createdAt: String(collection.createdAt || now()),
             ...(collection.updatedAt ? { updatedAt: String(collection.updatedAt) } : {}),
           })) as MarketplaceCollection[]
+      : [],
+    buyerPanelRuns: Array.isArray(loaded?.buyerPanelRuns)
+      ? (loaded!.buyerPanelRuns as any[])
+          .filter((run) => run && run.id && run.flowId)
+          .map((run) => ({
+            ...run,
+            id: String(run.id),
+            flowId: String(run.flowId),
+            teamId: String(run.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(run.createdAt || now()),
+            mode: run.mode === 'llm' ? 'llm' : 'heuristic',
+            personaIds: Array.isArray(run.personaIds) ? run.personaIds.map((id: any) => String(id)) : [],
+            personas: Array.isArray(run.personas) ? run.personas : [],
+            score: Number(run.score) || 0,
+            answerScore: Number(run.answerScore) || 0,
+            persuasionScore: Number(run.persuasionScore) || 0,
+            gaps: Array.isArray(run.gaps) ? run.gaps : [],
+            suggestedQuestions: Array.isArray(run.suggestedQuestions) ? run.suggestedQuestions : [],
+            summary: String(run.summary || ''),
+          })) as BuyerPanelRun[]
       : [],
     oauthClients: Array.isArray(loaded?.oauthClients)
       ? (loaded!.oauthClients as any[]).filter((c) => c && c.id).map((c) => ({
@@ -3288,6 +3311,30 @@ export function deleteMarketplaceCollection(id: string): boolean {
   d.marketplaceCollections.splice(idx, 1);
   save();
   return true;
+}
+
+/* ---------------- AI buyer panel runs ---------------- */
+
+export function addBuyerPanelRun(run: BuyerPanelRun): BuyerPanelRun {
+  const d = load();
+  d.buyerPanelRuns.push(run);
+  if (d.buyerPanelRuns.length > 2000) d.buyerPanelRuns = d.buyerPanelRuns.slice(-2000);
+  save();
+  return run;
+}
+
+export function getBuyerPanelRun(id: string, flowId?: string): BuyerPanelRun | undefined {
+  const run = load().buyerPanelRuns.find((item) => item.id === id);
+  if (!run) return undefined;
+  if (flowId && run.flowId !== flowId) return undefined;
+  return run;
+}
+
+export function listBuyerPanelRuns(flowId: string, teamId?: string, limit = 10): BuyerPanelRun[] {
+  return load()
+    .buyerPanelRuns.filter((run) => run.flowId === flowId && (!teamId || run.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(50, limit)));
 }
 
 /* ---------------- MCP OAuth 2.0 ---------------- */

@@ -22,6 +22,7 @@ import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
 import { buildFunnel, buildFunnelCohorts, normalizeFunnelGroupBy } from './funnels.js';
 import { evaluateGoldenQuestions, normalizeGoldenQuestions } from './evals.js';
+import { applyBuyerPanelQuestions, isBuyerPersonaId, listBuyerPersonas, runBuyerPanel } from './buyer-panel.js';
 import { sessionIntelligence } from './intelligence.js';
 import { buildLearningPlan } from './learning.js';
 import { buildRevenueAttribution } from './revenue.js';
@@ -5241,6 +5242,94 @@ app.get('/api/v1/demos/:demo/evals', async (req, reply) => {
   const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
   if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
   return goldenEvalPayload(flow);
+});
+
+
+app.get('/api/v1/demos/:demo/buyer-panel', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return buyerPanelPayload(flow);
+});
+
+app.post('/api/v1/demos/:demo/buyer-panel/runs', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return createBuyerPanelRun(req, reply, flow);
+});
+
+app.post('/api/v1/demos/:demo/buyer-panel/apply', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return applyBuyerPanelRunQuestions(req, reply, flow);
+});
+
+function buyerPanelPayload(flow: Flow) {
+  const runs = store.listBuyerPanelRuns(flow.id, flow.teamId, 10);
+  return {
+    demo: flow.slug || flow.token || flow.id,
+    flowId: flow.id,
+    personas: listBuyerPersonas(),
+    runs,
+    latest: runs[0] || null,
+  };
+}
+
+async function createBuyerPanelRun(req: any, reply: any, flow: Flow) {
+  const body = (req.body || {}) as any;
+  const personaIds = Array.isArray(body.personaIds)
+    ? body.personaIds.map((id: any) => String(id)).filter((id: string) => isBuyerPersonaId(id))
+    : undefined;
+  if (Array.isArray(body.personaIds) && body.personaIds.length && !(personaIds && personaIds.length)) {
+    return bad(reply, 'Select at least one valid buyer persona.');
+  }
+  const run = await runBuyerPanel(flow, {
+    ...(personaIds && personaIds.length ? { personaIds } : {}),
+    useLlm: body.useLlm !== false,
+    teamId: flow.teamId,
+  });
+  store.addBuyerPanelRun(run);
+  audit(req, 'flow.buyer_panel_run', `${flow.name}: ${run.personas.length} personas, score ${run.score}%, ${run.gaps.length} gaps`);
+  return reply.code(201).send({ run, panel: buyerPanelPayload(flow) });
+}
+
+async function applyBuyerPanelRunQuestions(req: any, reply: any, flow: Flow) {
+  const body = (req.body || {}) as any;
+  const runId = String(body.runId || '').trim();
+  const run = runId ? store.getBuyerPanelRun(runId, flow.id) : store.listBuyerPanelRuns(flow.id, flow.teamId, 1)[0];
+  if (!run) return reply.code(runId ? 404 : 400).send({ error: runId ? 'buyer panel run not found' : 'Run the buyer panel first.' });
+  const includeGaps = Boolean(body.includeGaps);
+  const result = applyBuyerPanelQuestions(flow, run, includeGaps);
+  const updated = store.updateFlow(flow.id, { goldenQuestions: result.goldenQuestions }, flow.teamId);
+  if (!updated) return reply.code(404).send({ error: 'flow not found' });
+  audit(req, 'flow.buyer_panel_questions_applied', `${flow.name}: +${result.added} golden questions`);
+  return {
+    flow: updated,
+    goldenQuestions: result.goldenQuestions,
+    added: result.added,
+    skipped: result.skipped,
+    runId: run.id,
+  };
+}
+
+app.get('/api/flows/:id/buyer-panel', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return buyerPanelPayload(flow);
+});
+
+app.post('/api/flows/:id/buyer-panel/runs', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return createBuyerPanelRun(req, reply, flow);
+});
+
+app.post('/api/flows/:id/buyer-panel/apply', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return applyBuyerPanelRunQuestions(req, reply, flow);
 });
 
 async function applyAutofixForFlow(flow: Flow, teamId?: string, req?: any) {

@@ -724,6 +724,11 @@ export function Admin() {
   const [evalBusy, setEvalBusy] = React.useState(false);
   const [evalResult, setEvalResult] = React.useState<any>(null);
   const [evalError, setEvalError] = React.useState('');
+  const [buyerPanelData, setBuyerPanelData] = React.useState<any>(null);
+  const [buyerPanelSelected, setBuyerPanelSelected] = React.useState<string[]>([]);
+  const [buyerPanelIncludeGaps, setBuyerPanelIncludeGaps] = React.useState(false);
+  const [buyerPanelBusy, setBuyerPanelBusy] = React.useState('');
+  const [buyerPanelMessage, setBuyerPanelMessage] = React.useState('');
   const [bookmarkletKey, setBookmarkletKey] = React.useState('');
   const [videoWide, setVideoWide] = React.useState(true);
   const [videoTall, setVideoTall] = React.useState(true);
@@ -1247,6 +1252,74 @@ export function Admin() {
       setEvalError(String((err as Error)?.message || err));
     } finally {
       setEvalBusy(false);
+    }
+  };
+
+  const loadBuyerPanel = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/buyer-panel`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setBuyerPanelData(data);
+      setBuyerPanelSelected((prev) => {
+        const ids = (Array.isArray(data.personas) ? data.personas : []).map((persona: any) => persona.id);
+        const kept = prev.filter((id) => ids.includes(id));
+        return kept.length ? kept : ids;
+      });
+    } catch {
+      /* buyer panel is optional */
+    }
+  };
+
+  const startBuyerPanelRun = async () => {
+    if (!editingFlow) return;
+    setBuyerPanelBusy('run');
+    setBuyerPanelMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/buyer-panel/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ...(buyerPanelSelected.length ? { personaIds: buyerPanelSelected } : {}),
+          useLlm: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (data.panel) setBuyerPanelData(data.panel);
+      else await loadBuyerPanel(editingFlow.id);
+      const run = data.run;
+      setBuyerPanelMessage(`Panel scored ${run.score}/100 with ${run.gaps.length} knowledge gap${run.gaps.length === 1 ? '' : 's'}.`);
+      flash(`Buyer panel scored ${run.score}/100`);
+    } catch (err) {
+      setBuyerPanelMessage(String((err as Error)?.message || err));
+    } finally {
+      setBuyerPanelBusy('');
+    }
+  };
+
+  const applyBuyerPanelQuestions = async () => {
+    const latest = buyerPanelData?.latest;
+    if (!editingFlow || !latest) return;
+    setBuyerPanelBusy('apply');
+    setBuyerPanelMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/buyer-panel/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ runId: latest.id, includeGaps: buyerPanelIncludeGaps }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      setForm((prev) => ({ ...prev, goldenQuestionsText: JSON.stringify(data.goldenQuestions || [], null, 2) }));
+      if (data.flow) setEditingFlow(data.flow);
+      setBuyerPanelMessage(`Added ${data.added} golden question${data.added === 1 ? '' : 's'}${data.skipped ? `, skipped ${data.skipped} duplicate${data.skipped === 1 ? '' : 's'}` : ''}. Save the demo to publish them.`);
+      flash(`Added ${data.added} golden question${data.added === 1 ? '' : 's'}`);
+      await reloadFlows();
+    } catch (err) {
+      setBuyerPanelMessage(String((err as Error)?.message || err));
+    } finally {
+      setBuyerPanelBusy('');
     }
   };
 
@@ -2119,11 +2192,15 @@ export function Admin() {
     setDriftMessage('');
     setEvalResult(null);
     setEvalError('');
+    setBuyerPanelData(null);
+    setBuyerPanelMessage('');
+    setBuyerPanelSelected([]);
     setShareLinks([]);
     setKnowledgeUrlsText('');
     setSaveError('');
     setEditorTab('basics');
     setView('editor');
+    void loadBuyerPanel(flow.id);
     try {
       const res = await fetch(`/api/flows/${encodeURIComponent(flow.id)}/links`);
       if (res.ok) {
@@ -5087,6 +5164,143 @@ export function Admin() {
                           </li>
                         ))}
                       </ul>
+                    )}
+                  </div>
+
+                  <div className="dash-inline-panel buyer-panel">
+                    <div className="dash-inline-title">AI Buyer Panel</div>
+                    <p className="dash-muted small">
+                      Synthetic buyers (skeptic, CFO, technical evaluator, end user, champion) question the demo from approved knowledge. Each run scores answer quality and persuasion, exposes knowledge gaps and suggests golden questions you can add to regression evals. Uses the configured LLM when available and falls back to deterministic personas.
+                    </p>
+                    {buyerPanelData?.personas?.length > 0 ? (
+                      <div className="buyer-persona-grid" aria-label="Buyer personas">
+                        {buyerPanelData.personas.map((persona: any) => (
+                          <label key={persona.id} className={`buyer-persona-option ${buyerPanelSelected.includes(persona.id) ? 'selected' : ''}`}>
+                            <input
+                              type="checkbox"
+                              checked={buyerPanelSelected.includes(persona.id)}
+                              onChange={(e) =>
+                                setBuyerPanelSelected((prev) =>
+                                  e.target.checked ? [...new Set([...prev, persona.id])] : prev.filter((id) => id !== persona.id)
+                                )
+                              }
+                            />
+                            <span>
+                              <strong>{persona.label}</strong>
+                              <small>{persona.buyerName} · {persona.role}</small>
+                            </span>
+                          </label>
+                        ))}
+                      </div>
+                    ) : (
+                      <div className="dash-muted small">Save and open a demo to load buyer personas.</div>
+                    )}
+                    <div className="dash-rec-actions">
+                      <button
+                        type="button"
+                        className="dash-btn sm primary"
+                        onClick={() => void startBuyerPanelRun()}
+                        disabled={!editingFlow || buyerPanelBusy === 'run' || buyerPanelSelected.length === 0}
+                      >
+                        {buyerPanelBusy === 'run' ? 'Interviewing buyers…' : 'Run buyer panel'}
+                      </button>
+                      {buyerPanelData?.latest && (
+                        <>
+                          <label className="dash-field checkbox buyer-gap-toggle">
+                            <input
+                              type="checkbox"
+                              checked={buyerPanelIncludeGaps}
+                              onChange={(e) => setBuyerPanelIncludeGaps(e.target.checked)}
+                            />
+                            <span>Include gap assertions</span>
+                          </label>
+                          <button
+                            type="button"
+                            className="dash-btn sm"
+                            onClick={() => void applyBuyerPanelQuestions()}
+                            disabled={buyerPanelBusy === 'apply'}
+                          >
+                            {buyerPanelBusy === 'apply' ? 'Adding…' : 'Add suggested golden questions'}
+                          </button>
+                        </>
+                      )}
+                      {!editingFlow && <span className="dash-muted small">Save the demo first to run the panel.</span>}
+                    </div>
+                    {buyerPanelMessage && <div className="dash-muted small">{buyerPanelMessage}</div>}
+                    {buyerPanelData?.latest && (
+                      <div className="buyer-panel-results">
+                        <div className="buyer-panel-summary">
+                          <span className="dash-badge subtle ok">Panel {buyerPanelData.latest.score}/100</span>
+                          <span className="dash-badge subtle">Persuasion {buyerPanelData.latest.persuasionScore}</span>
+                          <span className="dash-badge subtle">Answers {buyerPanelData.latest.answerScore}</span>
+                          <span className={`dash-badge subtle ${buyerPanelData.latest.gaps.length ? 'warn' : 'ok'}`}>
+                            {buyerPanelData.latest.gaps.length} gap{buyerPanelData.latest.gaps.length === 1 ? '' : 's'}
+                          </span>
+                          <span className="dash-muted small">
+                            {buyerPanelData.latest.mode === 'llm' ? 'LLM personas' : 'Heuristic personas'} · {fmtDate(buyerPanelData.latest.createdAt)}
+                          </span>
+                        </div>
+                        <p className="dash-muted small">{buyerPanelData.latest.summary}</p>
+                        <div className="buyer-persona-results">
+                          {(buyerPanelData.latest.personas || []).map((persona: any) => (
+                            <article className="buyer-persona-result" key={persona.personaId}>
+                              <div className="buyer-persona-head">
+                                <div>
+                                  <strong>{persona.label}</strong>
+                                  <div className="dash-muted small">{persona.buyerName} · {persona.role}</div>
+                                </div>
+                                <span className={`dash-badge subtle ${persona.verdict === 'strong' ? 'ok' : persona.verdict === 'weak' ? 'fail' : 'warn'}`}>
+                                  {persona.verdict} · {persona.persuasionScore}
+                                </span>
+                              </div>
+                              <ul className="buyer-turn-list">
+                                {(persona.turns || []).map((turn: any, index: number) => (
+                                  <li key={index} className={turn.answered ? '' : 'gap'}>
+                                    <div className="buyer-turn-q">
+                                      <strong>{String(turn.stage).replace('_', ' ')}:</strong> {turn.question}
+                                    </div>
+                                    <div className="buyer-turn-a">
+                                      {turn.answered ? turn.answer : 'No approved knowledge matched this question.'}
+                                    </div>
+                                    <div className="dash-muted small">
+                                      Score {turn.score}%
+                                      {(turn.missingKeywords || []).length > 0 ? ` · missing: ${turn.missingKeywords.slice(0, 4).join(', ')}` : ''}
+                                    </div>
+                                  </li>
+                                ))}
+                              </ul>
+                            </article>
+                          ))}
+                        </div>
+                        {buyerPanelData.latest.gaps.length > 0 && (
+                          <div className="buyer-gap-list">
+                            <div className="dash-inline-title">Knowledge gaps ({buyerPanelData.latest.gaps.length})</div>
+                            <ul>
+                              {buyerPanelData.latest.gaps.map((gap: any, index: number) => (
+                                <li key={index}>
+                                  <strong>{gap.personaLabel}:</strong> {gap.question}{' '}
+                                  <span className="dash-muted">— {gap.reason}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {buyerPanelData.latest.suggestedQuestions.length > 0 && (
+                          <div className="buyer-suggested-list">
+                            <div className="dash-inline-title">Suggested golden questions ({buyerPanelData.latest.suggestedQuestions.length})</div>
+                            <ul>
+                              {buyerPanelData.latest.suggestedQuestions.map((question: any, index: number) => (
+                                <li key={index}>
+                                  <span className={`dash-badge subtle ${question.kind === 'gap' ? 'warn' : 'ok'}`}>
+                                    {question.kind === 'gap' ? 'Gap' : 'Regression'}
+                                  </span>{' '}
+                                  {question.question}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
 
