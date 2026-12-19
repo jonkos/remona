@@ -208,6 +208,58 @@ export type GoldenQuestion = {
   mustNotInclude?: string[];
 };
 
+export type HelpDocKind = 'article' | 'onboarding' | 'faq';
+
+export type HelpDocSection = {
+  id: string;
+  heading: string;
+  body: string;
+  bullets?: string[];
+};
+
+export type HelpDocStep = {
+  id: string;
+  title: string;
+  body: string;
+  screenId?: string;
+  image?: string;
+  caption?: string;
+};
+
+export type HelpDocFaqItem = {
+  question: string;
+  answer: string;
+  source?: 'golden' | 'transcript' | 'knowledge' | 'starter';
+};
+
+export type HelpDoc = {
+  id: string;
+  flowId: string;
+  teamId: string;
+  slug: string;
+  title: string;
+  kind: HelpDocKind;
+  summary: string;
+  sections: HelpDocSection[];
+  steps: HelpDocStep[];
+  faq: HelpDocFaqItem[];
+  status: 'draft' | 'published';
+  language?: string;
+  generatedFrom?: {
+    screens: number;
+    steps: number;
+    knowledgeChars: number;
+    sessions: number;
+    goldenQuestions: number;
+    transcriptQuestions: number;
+    at: string;
+  };
+  viewCount: number;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt?: string;
+};
+
 export type BuyerPersonaId = 'skeptic' | 'cfo' | 'technical' | 'end_user' | 'champion';
 
 export type BuyerPanelTurnResult = {
