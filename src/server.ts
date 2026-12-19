@@ -20,6 +20,14 @@ import { DemoAgent } from './agent.js';
 import { runMeetingBot } from './meeting-bot.js';
 import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
+import {
+  accessTrustDocument,
+  askTrustQuestion,
+  cleanTrustEmail,
+  cleanTrustText,
+  trustDocumentForClient,
+  trustPublicPayload,
+} from './trust-center.js';
 import { buildFunnel, buildFunnelCohorts, normalizeFunnelGroupBy } from './funnels.js';
 import { evaluateGoldenQuestions, normalizeGoldenQuestions } from './evals.js';
 import { sessionIntelligence } from './intelligence.js';
@@ -267,6 +275,7 @@ function isPublicApi(req: any): boolean {
   if (url.startsWith('/api/d/') || url.startsWith('/api/v1/') || url.startsWith('/api/public/')) return true;
   if (url.startsWith('/api/portal/')) return true;
   if (url.startsWith('/api/marketplace/')) return true;
+  if (url.startsWith('/api/trust/')) return true;
   if (url === '/api/domains/resolve') return true;
   if (url.startsWith('/scim/')) return true;
   if (url.startsWith('/api/track/')) return true;
@@ -293,6 +302,8 @@ app.addHook('onRequest', async (req, reply) => {
       rule = { bucket: 'leads', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/api\/marketplace\/templates\/[^/]+\/reviews$/.test(url)) {
       rule = { bucket: 'reviews', limit: config.rateLimitReviewsPerMin };
+    } else if (method === 'POST' && /^\/api\/trust\/[^/]+\/(ask|documents\/[^/]+\/access)$/.test(url)) {
+      rule = { bucket: 'trust', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/oauth\/(authorize|token|register|revoke)$/.test(url)) {
       rule = { bucket: 'auth', limit: config.rateLimitAuthPerMin };
     }
@@ -3101,6 +3112,16 @@ app.get('/api/privacy/policy', async (req, reply) => {
       subprocessors: '/legal/subprocessors',
       dataResidency: '/legal/data-residency',
     },
+    trustCenter: (() => {
+      const settings = store.getTrustSettings(team.id);
+      return {
+        enabled: settings.enabled,
+        slug: settings.slug,
+        publicUrl: settings.enabled ? `/trust/${settings.slug}` : null,
+        api: `/api/trust/${settings.slug}`,
+        documents: store.listTrustDocuments(team.id).length,
+      };
+    })(),
   };
 });
 
@@ -3117,6 +3138,321 @@ app.get('/legal/:doc', async (req, reply) => {
   const docPath = path.resolve(process.cwd(), 'docs', file);
   if (!fs.existsSync(docPath)) return reply.code(404).send({ error: 'document not found' });
   return reply.type('text/markdown; charset=utf-8').send(fs.readFileSync(docPath, 'utf8'));
+});
+
+/* ------------------------------ Trust Center ------------------------------ */
+
+function trustRequestMeta(req: any) {
+  return {
+    ip: String(req.ip || req.socket?.remoteAddress || req.raw?.socket?.remoteAddress || '').slice(0, 80),
+    userAgent: String(req.headers?.['user-agent'] || '').slice(0, 300),
+  };
+}
+
+function trustSlugInput(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function trustSlugValid(slug: string): boolean {
+  return /^[a-z0-9][a-z0-9-]{1,59}$/.test(slug);
+}
+
+function trustDocumentFields(body: any) {
+  const out: any = {};
+  if (body.title !== undefined) out.title = String(body.title || '').trim().slice(0, 200);
+  if (body.slug !== undefined) out.slug = trustSlugInput(body.slug);
+  if (body.description !== undefined) out.description = String(body.description || '').trim().slice(0, 1200);
+  if (body.category !== undefined) out.category = String(body.category || '').trim().slice(0, 60);
+  if (body.gate !== undefined) {
+    const gate = String(body.gate || 'public').toLowerCase();
+    if (!['public', 'email', 'nda'].includes(gate)) throw new Error('gate must be public, email or nda.');
+    out.gate = gate;
+  }
+  if (body.content !== undefined) out.content = String(body.content || '').slice(0, 200_000);
+  if (body.url !== undefined) {
+    const url = String(body.url || '').trim();
+    if (url && !/^https?:\/\//i.test(url) && !url.startsWith('/')) throw new Error('url must start with http(s):// or /.');
+    out.url = url.slice(0, 2000);
+  }
+  if (body.ndaText !== undefined) out.ndaText = String(body.ndaText || '').slice(0, 20_000);
+  return out;
+}
+
+function trustSettingsForPublic(slug: unknown) {
+  const settings = store.findTrustSettingsBySlug(String(slug || ''));
+  return settings && settings.enabled ? settings : undefined;
+}
+
+app.get('/api/trust/:slug', async (req, reply) => {
+  const settings = trustSettingsForPublic((req.params as any).slug);
+  if (!settings) return reply.code(404).send({ error: 'Trust Center not found.' });
+  return { trust: trustPublicPayload(settings.teamId) };
+});
+
+app.post('/api/trust/:slug/ask', async (req, reply) => {
+  const settings = trustSettingsForPublic((req.params as any).slug);
+  if (!settings) return reply.code(404).send({ error: 'Trust Center not found.' });
+  const body = (req.body || {}) as any;
+  const question = cleanTrustText(body.question, 1000);
+  if (!question) return bad(reply, 'question is required');
+  const email = body.email ? cleanTrustEmail(body.email) : '';
+  if (body.email && !email) return bad(reply, 'Enter a valid email address.');
+  try {
+    const result = await askTrustQuestion(
+      settings,
+      { question, ...(email ? { email } : {}), ...(body.name ? { name: body.name } : {}), ...(body.company ? { company: body.company } : {}) },
+      trustRequestMeta(req)
+    );
+    store.addAudit(settings.teamId, undefined, 'trust.question_asked', `${email || 'anonymous'}: ${question.slice(0, 180)}`);
+    return {
+      question,
+      answer: result.answer,
+      answered: result.answered,
+      usedLlm: result.usedLlm,
+      requestId: result.event.id,
+      contactEmail: settings.contactEmail || null,
+    };
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.post('/api/trust/:slug/documents/:docId/access', async (req, reply) => {
+  const settings = trustSettingsForPublic((req.params as any).slug);
+  if (!settings) return reply.code(404).send({ error: 'Trust Center not found.' });
+  const doc = store.findTrustDocument(settings.teamId, String((req.params as any).docId || ''));
+  if (!doc) return reply.code(404).send({ error: 'Document not found.' });
+  const body = (req.body || {}) as any;
+  const outcome = accessTrustDocument(
+    settings,
+    doc,
+    {
+      ...(body.email ? { email: body.email } : {}),
+      ...(body.name ? { name: body.name } : {}),
+      ...(body.company ? { company: body.company } : {}),
+      ndaAccepted: body.ndaAccepted === true || body.ndaAccepted === 'true',
+      ...(body.signerName ? { signerName: body.signerName } : {}),
+      ...(body.note ? { note: body.note } : {}),
+    },
+    trustRequestMeta(req)
+  );
+  const who = body.email ? cleanTrustEmail(body.email) || 'invalid email' : 'anonymous';
+  if (!outcome.ok) {
+    if (outcome.event) store.addAudit(settings.teamId, undefined, 'trust.document_denied', `${who} · ${doc.title}`);
+    return reply.code(outcome.status).send({
+      error: outcome.error,
+      ...(outcome.ndaText ? { ndaText: outcome.ndaText } : {}),
+      ...(outcome.event ? { requestId: outcome.event.id } : {}),
+    });
+  }
+  store.addAudit(settings.teamId, undefined, 'trust.document_viewed', `${who} · ${doc.title}`);
+  return {
+    ...outcome,
+    document: outcome.document ? trustDocumentForClient(outcome.document) : null,
+  };
+});
+
+app.get('/api/trust-center', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const settings = store.getTrustSettings(team.id);
+  return {
+    settings,
+    documents: store.listTrustDocuments(team.id),
+    stats: store.trustStats(team.id),
+    publicUrl: `${baseFor(req)}/trust/${settings.slug}`,
+    recentAccess: store.listTrustAccess(team.id, { limit: 20 }),
+  };
+});
+
+app.patch('/api/trust-center', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const patch: any = {};
+  if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled);
+  if (body.slug !== undefined) {
+    const slug = trustSlugInput(body.slug);
+    if (!trustSlugValid(slug)) return bad(reply, 'Slug must be 2-60 characters using letters, numbers and dashes.');
+    if (store.trustSlugInUse(slug, team.id)) return reply.code(409).send({ error: 'That Trust Center slug is already in use.' });
+    patch.slug = slug;
+  }
+  if (body.headline !== undefined) {
+    const headline = String(body.headline || '').trim().slice(0, 160);
+    if (!headline) return bad(reply, 'headline is required');
+    patch.headline = headline;
+  }
+  if (body.intro !== undefined) patch.intro = String(body.intro || '').trim().slice(0, 2000);
+  if (body.knowledge !== undefined) {
+    const knowledge = String(body.knowledge || '');
+    if (knowledge.length > 60_000) return bad(reply, 'knowledge must be 60,000 characters or fewer');
+    patch.knowledge = knowledge;
+  }
+  if (body.contactEmail !== undefined) {
+    const raw = String(body.contactEmail || '').trim();
+    if (raw && !cleanTrustEmail(raw)) return bad(reply, 'Enter a valid contact email.');
+    patch.contactEmail = raw.toLowerCase();
+  }
+  const user = (req as any).authUser as User | undefined;
+  const settings = store.updateTrustSettings(team.id, { ...patch, ...(user?.email ? { updatedBy: user.email } : {}) });
+  store.addAudit(team.id, user?.id, 'trust.settings_updated', patch.enabled === undefined ? 'settings' : `enabled=${Boolean(patch.enabled)}`);
+  return { settings };
+});
+
+app.post('/api/trust-center/documents', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  let fields: any;
+  try {
+    fields = trustDocumentFields(req.body || {});
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+  if (!fields.title) return bad(reply, 'title is required');
+  if (!fields.content && !fields.url) return bad(reply, 'Add document content or a URL.');
+  const slug = fields.slug || trustSlugInput(fields.title);
+  if (!trustSlugValid(slug)) return bad(reply, 'Enter a valid document slug.');
+  if (store.trustDocumentSlugInUse(team.id, slug)) return reply.code(409).send({ error: 'Another document already uses that slug.' });
+  const doc = store.createTrustDocument({
+    teamId: team.id,
+    title: fields.title,
+    slug,
+    ...(fields.description !== undefined ? { description: fields.description } : {}),
+    ...(fields.category !== undefined ? { category: fields.category } : {}),
+    ...(fields.gate !== undefined ? { gate: fields.gate } : {}),
+    ...(fields.content ? { content: fields.content } : {}),
+    ...(fields.url ? { url: fields.url } : {}),
+    ...(fields.ndaText ? { ndaText: fields.ndaText } : {}),
+  });
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.document_created', doc.title);
+  return reply.code(201).send({ document: doc });
+});
+
+app.patch('/api/trust-center/documents/:id', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const existing = store.getTrustDocument(team.id, String((req.params as any).id || ''));
+  if (!existing) return reply.code(404).send({ error: 'Document not found.' });
+  let fields: any;
+  try {
+    fields = trustDocumentFields(req.body || {});
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+  if (fields.title !== undefined && !fields.title) return bad(reply, 'title is required');
+  if (fields.slug !== undefined) {
+    if (!trustSlugValid(fields.slug)) return bad(reply, 'Enter a valid document slug.');
+    if (store.trustDocumentSlugInUse(team.id, fields.slug, existing.id)) {
+      return reply.code(409).send({ error: 'Another document already uses that slug.' });
+    }
+  }
+  const nextContent = fields.content !== undefined ? fields.content : existing.content;
+  const nextUrl = fields.url !== undefined ? fields.url : existing.url;
+  if (!nextContent && !nextUrl) return bad(reply, 'Document needs content or a URL.');
+  const updated = store.updateTrustDocument(team.id, existing.id, fields);
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.document_updated', updated?.title || existing.title);
+  return { document: updated };
+});
+
+app.delete('/api/trust-center/documents/:id', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const existing = store.getTrustDocument(team.id, String((req.params as any).id || ''));
+  if (!existing) return reply.code(404).send({ error: 'Document not found.' });
+  store.deleteTrustDocument(team.id, existing.id);
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.document_deleted', existing.title);
+  return { ok: true };
+});
+
+app.get('/api/trust-center/access', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const q = (req.query || {}) as any;
+  return {
+    events: store.listTrustAccess(team.id, {
+      ...(q.kind ? { kind: String(q.kind) } : {}),
+      ...(q.status ? { status: String(q.status) } : {}),
+      ...(q.q ? { q: String(q.q) } : {}),
+      ...(q.limit ? { limit: Number(q.limit) } : {}),
+    }),
+    stats: store.trustStats(team.id),
+  };
+});
+
+app.patch('/api/trust-center/access/:id', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const event = store.updateTrustAccess(team.id, String((req.params as any).id || ''), {
+    ...(body.status !== undefined ? { status: body.status === 'resolved' ? 'resolved' : 'open' } : {}),
+    ...(body.note !== undefined ? { note: String(body.note || '') } : {}),
+  });
+  if (!event) return reply.code(404).send({ error: 'Trust access event not found.' });
+  return { event };
+});
+
+app.get('/api/trust-center/access/export', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const q = (req.query || {}) as any;
+  const format = String(q.format || 'json').toLowerCase() === 'csv' ? 'csv' : 'json';
+  const events = store.listTrustAccess(team.id, {
+    ...(q.kind ? { kind: String(q.kind) } : {}),
+    ...(q.status ? { status: String(q.status) } : {}),
+    ...(q.q ? { q: String(q.q) } : {}),
+    limit: 2000,
+  });
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.access_exported', `${events.length} event(s) as ${format}`);
+  const fileName = `remona-trust-access-${new Date().toISOString().slice(0, 10)}.${format}`;
+  if (format === 'csv') {
+    const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['at', 'kind', 'email', 'name', 'company', 'document', 'gate', 'question', 'answer', 'answered', 'ndaAccepted', 'signerName', 'status', 'note', 'ip', 'userAgent'];
+    const csv = [
+      header.join(','),
+      ...events.map((e) =>
+        [
+          e.at,
+          e.kind,
+          e.email || '',
+          e.name || '',
+          e.company || '',
+          e.documentTitle || '',
+          e.gate || '',
+          e.question || '',
+          e.answer || '',
+          e.answered === undefined ? '' : e.answered,
+          e.ndaAccepted === undefined ? '' : e.ndaAccepted,
+          e.signerName || '',
+          e.status || '',
+          e.note || '',
+          e.ip || '',
+          e.userAgent || '',
+        ]
+          .map(cell)
+          .join(',')
+      ),
+    ].join('\n');
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .send(csv);
+  }
+  return reply
+    .header('Content-Disposition', `attachment; filename="${fileName}"`)
+    .send({ exportedAt: new Date().toISOString(), teamId: team.id, count: events.length, events });
 });
 
 app.get('/api/reports/schedule', async (req, reply) => {

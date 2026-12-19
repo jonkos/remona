@@ -51,6 +51,9 @@ import type {
   MarketplaceAuthorProfile,
   MarketplaceReview,
   MarketplaceCollection,
+  TrustAccessEvent,
+  TrustCenterSettings,
+  TrustDocument,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
@@ -81,6 +84,9 @@ type Db = {
   meetings: Meeting[];
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
+  trustCenters: TrustCenterSettings[];
+  trustDocuments: TrustDocument[];
+  trustAccess: TrustAccessEvent[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -132,6 +138,9 @@ const COLLECTION_KEYS: Record<string, string> = {
   meetings: 'id',
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
+  trustCenters: 'teamId',
+  trustDocuments: 'id',
+  trustAccess: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -1427,6 +1436,64 @@ function load(): Db {
           refreshExpiresAt: String(t.refreshExpiresAt || now()),
           ...(t.revokedAt ? { revokedAt: String(t.revokedAt) } : {}),
         })) as OAuthToken[]
+      : [],
+    trustCenters: Array.isArray(loaded?.trustCenters)
+      ? (loaded!.trustCenters as any[])
+          .filter((s) => s && s.teamId)
+          .map((s) => ({
+            teamId: String(s.teamId),
+            enabled: Boolean(s.enabled),
+            slug: String(s.slug || 'trust').toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60) || 'trust',
+            headline: String(s.headline || 'Trust Center').slice(0, 160),
+            intro: String(s.intro || '').slice(0, 2000),
+            knowledge: String(s.knowledge || '').slice(0, 60_000),
+            ...(s.contactEmail ? { contactEmail: String(s.contactEmail).slice(0, 200) } : {}),
+            updatedAt: String(s.updatedAt || now()),
+            ...(s.updatedBy ? { updatedBy: String(s.updatedBy) } : {}),
+          })) as TrustCenterSettings[]
+      : [],
+    trustDocuments: Array.isArray(loaded?.trustDocuments)
+      ? (loaded!.trustDocuments as any[])
+          .filter((d) => d && d.id && d.teamId)
+          .map((d) => ({
+            id: String(d.id),
+            teamId: String(d.teamId),
+            title: String(d.title || 'Document').slice(0, 200),
+            slug: String(d.slug || d.id).toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 80) || String(d.id),
+            ...(d.description ? { description: String(d.description).slice(0, 1200) } : {}),
+            ...(d.category ? { category: String(d.category).slice(0, 60) } : {}),
+            gate: d.gate === 'nda' ? 'nda' : d.gate === 'email' ? 'email' : 'public',
+            ...(d.content ? { content: String(d.content).slice(0, 200_000) } : {}),
+            ...(d.url ? { url: String(d.url).slice(0, 2000) } : {}),
+            ...(d.ndaText ? { ndaText: String(d.ndaText).slice(0, 20_000) } : {}),
+            createdAt: String(d.createdAt || now()),
+            updatedAt: String(d.updatedAt || d.createdAt || now()),
+          })) as TrustDocument[]
+      : [],
+    trustAccess: Array.isArray(loaded?.trustAccess)
+      ? (loaded!.trustAccess as any[])
+          .filter((e) => e && e.id && e.teamId)
+          .map((e) => ({
+            id: String(e.id),
+            teamId: String(e.teamId),
+            at: String(e.at || now()),
+            kind: ['question', 'document_view', 'document_denied'].includes(e.kind) ? e.kind : 'question',
+            ...(e.email ? { email: String(e.email).toLowerCase().slice(0, 240) } : {}),
+            ...(e.name ? { name: String(e.name).slice(0, 160) } : {}),
+            ...(e.company ? { company: String(e.company).slice(0, 160) } : {}),
+            ...(e.documentId ? { documentId: String(e.documentId) } : {}),
+            ...(e.documentTitle ? { documentTitle: String(e.documentTitle).slice(0, 200) } : {}),
+            ...(e.gate ? { gate: String(e.gate) } : {}),
+            ...(e.question ? { question: String(e.question).slice(0, 1000) } : {}),
+            ...(e.answer ? { answer: String(e.answer).slice(0, 2000) } : {}),
+            ...(e.answered !== undefined ? { answered: Boolean(e.answered) } : {}),
+            ...(e.ndaAccepted !== undefined ? { ndaAccepted: Boolean(e.ndaAccepted) } : {}),
+            ...(e.signerName ? { signerName: String(e.signerName).slice(0, 160) } : {}),
+            ...(e.ip ? { ip: String(e.ip).slice(0, 80) } : {}),
+            ...(e.userAgent ? { userAgent: String(e.userAgent).slice(0, 300) } : {}),
+            ...(e.status ? { status: e.status === 'resolved' ? 'resolved' : 'open' } : {}),
+            ...(e.note ? { note: String(e.note).slice(0, 1000) } : {}),
+          })) as TrustAccessEvent[]
       : [],
   };
   save();
@@ -3625,5 +3692,258 @@ export function teamUsage(teamId?: string) {
       },
       tokenSources: tokenUsage.bySource,
     },
+  };
+}
+
+/* ---------------- Trust Center ---------------- */
+
+function trustSlugify(value: unknown, fallback = 'trust'): string {
+  const slug = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return slug || fallback;
+}
+
+function defaultTrustSettings(teamId: string): TrustCenterSettings {
+  const team = load().teams.find((t) => t.id === teamId);
+  const fallback = teamId === DEFAULT_TEAM_ID ? 'remona' : `trust-${teamId.replace(/[^a-z0-9]/gi, '').slice(-8)}`;
+  return {
+    teamId,
+    enabled: false,
+    slug: trustSlugify(team?.portalSlug || fallback, 'trust'),
+    headline: 'Trust Center',
+    intro: 'Answers to common security and compliance questions, with gated documents available on request.',
+    knowledge: '',
+    updatedAt: now(),
+  };
+}
+
+export function getTrustSettings(teamId: string): TrustCenterSettings {
+  const d = load();
+  let settings = d.trustCenters.find((s) => s.teamId === teamId);
+  if (!settings) {
+    settings = defaultTrustSettings(teamId);
+    d.trustCenters.push(settings);
+    save();
+  }
+  return settings;
+}
+
+export function updateTrustSettings(
+  teamId: string,
+  patch: Partial<Pick<TrustCenterSettings, 'enabled' | 'slug' | 'headline' | 'intro' | 'knowledge' | 'contactEmail' | 'updatedBy'>>
+): TrustCenterSettings {
+  const d = load();
+  let settings = d.trustCenters.find((s) => s.teamId === teamId);
+  if (!settings) {
+    settings = defaultTrustSettings(teamId);
+    d.trustCenters.push(settings);
+  }
+  if (patch.enabled !== undefined) settings.enabled = Boolean(patch.enabled);
+  if (patch.slug !== undefined) settings.slug = trustSlugify(patch.slug, settings.slug);
+  if (patch.headline !== undefined) settings.headline = String(patch.headline).trim().slice(0, 160) || 'Trust Center';
+  if (patch.intro !== undefined) settings.intro = String(patch.intro).trim().slice(0, 2000);
+  if (patch.knowledge !== undefined) settings.knowledge = String(patch.knowledge).slice(0, 60_000);
+  if (patch.contactEmail !== undefined) {
+    const email = String(patch.contactEmail || '').trim();
+    if (email) settings.contactEmail = email.slice(0, 200);
+    else delete settings.contactEmail;
+  }
+  if (patch.updatedBy !== undefined) settings.updatedBy = String(patch.updatedBy).slice(0, 120);
+  settings.updatedAt = now();
+  save();
+  return settings;
+}
+
+/** Find the Trust Center settings that own a public slug. */
+export function findTrustSettingsBySlug(slug: string): TrustCenterSettings | undefined {
+  const key = trustSlugify(slug, '');
+  if (!key) return undefined;
+  return load().trustCenters.find((s) => s.slug === key);
+}
+
+export function trustSlugInUse(slug: string, exceptTeamId?: string): boolean {
+  const key = trustSlugify(slug, '');
+  if (!key) return false;
+  return load().trustCenters.some((s) => s.slug === key && s.teamId !== exceptTeamId);
+}
+
+export function listTrustDocuments(teamId: string): TrustDocument[] {
+  return [...load().trustDocuments]
+    .filter((d) => d.teamId === teamId)
+    .sort((a, b) => a.title.localeCompare(b.title));
+}
+
+export function getTrustDocument(teamId: string, id: string): TrustDocument | undefined {
+  return load().trustDocuments.find((d) => d.id === id && d.teamId === teamId);
+}
+
+export function findTrustDocument(teamId: string, key: string): TrustDocument | undefined {
+  const k = String(key || '').trim().toLowerCase();
+  if (!k) return undefined;
+  return load().trustDocuments.find(
+    (d) => d.teamId === teamId && (d.id.toLowerCase() === k || d.slug.toLowerCase() === k)
+  );
+}
+
+export function trustDocumentSlugInUse(teamId: string, slug: string, exceptId?: string): boolean {
+  const key = trustSlugify(slug, '');
+  if (!key) return false;
+  return load().trustDocuments.some((d) => d.teamId === teamId && d.slug === key && d.id !== exceptId);
+}
+
+export function createTrustDocument(input: {
+  teamId: string;
+  title: string;
+  slug?: string;
+  description?: string;
+  category?: string;
+  gate?: TrustDocument['gate'];
+  content?: string;
+  url?: string;
+  ndaText?: string;
+}): TrustDocument {
+  const d = load();
+  const id = randomUUID();
+  const doc: TrustDocument = {
+    id,
+    teamId: input.teamId,
+    title: String(input.title || 'Document').trim().slice(0, 200),
+    slug: trustSlugify(input.slug || input.title, id.slice(0, 8)),
+    ...(input.description ? { description: String(input.description).slice(0, 1200) } : {}),
+    ...(input.category ? { category: String(input.category).slice(0, 60) } : {}),
+    gate: input.gate === 'nda' ? 'nda' : input.gate === 'email' ? 'email' : 'public',
+    ...(input.content ? { content: String(input.content).slice(0, 200_000) } : {}),
+    ...(input.url ? { url: String(input.url).slice(0, 2000) } : {}),
+    ...(input.ndaText ? { ndaText: String(input.ndaText).slice(0, 20_000) } : {}),
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  d.trustDocuments.push(doc);
+  save();
+  return doc;
+}
+
+export function updateTrustDocument(
+  teamId: string,
+  id: string,
+  patch: Partial<Pick<TrustDocument, 'title' | 'slug' | 'description' | 'category' | 'gate' | 'content' | 'url' | 'ndaText'>>
+): TrustDocument | undefined {
+  const d = load();
+  const doc = d.trustDocuments.find((x) => x.id === id && x.teamId === teamId);
+  if (!doc) return undefined;
+  if (patch.title !== undefined) doc.title = String(patch.title || 'Document').trim().slice(0, 200) || 'Document';
+  if (patch.slug !== undefined) doc.slug = trustSlugify(patch.slug, doc.slug);
+  if (patch.description !== undefined) {
+    const description = String(patch.description || '').trim();
+    if (description) doc.description = description.slice(0, 1200);
+    else delete doc.description;
+  }
+  if (patch.category !== undefined) {
+    const category = String(patch.category || '').trim();
+    if (category) doc.category = category.slice(0, 60);
+    else delete doc.category;
+  }
+  if (patch.gate !== undefined) doc.gate = patch.gate === 'nda' ? 'nda' : patch.gate === 'email' ? 'email' : 'public';
+  if (patch.content !== undefined) {
+    const content = String(patch.content || '');
+    if (content) doc.content = content.slice(0, 200_000);
+    else delete doc.content;
+  }
+  if (patch.url !== undefined) {
+    const url = String(patch.url || '').trim();
+    if (url) doc.url = url.slice(0, 2000);
+    else delete doc.url;
+  }
+  if (patch.ndaText !== undefined) {
+    const ndaText = String(patch.ndaText || '');
+    if (ndaText) doc.ndaText = ndaText.slice(0, 20_000);
+    else delete doc.ndaText;
+  }
+  doc.updatedAt = now();
+  save();
+  return doc;
+}
+
+export function deleteTrustDocument(teamId: string, id: string): boolean {
+  const d = load();
+  const i = d.trustDocuments.findIndex((x) => x.id === id && x.teamId === teamId);
+  if (i === -1) return false;
+  d.trustDocuments.splice(i, 1);
+  save();
+  return true;
+}
+
+export function addTrustAccess(input: Omit<TrustAccessEvent, 'id' | 'at' | 'teamId'> & { teamId: string }): TrustAccessEvent {
+  const d = load();
+  const event: TrustAccessEvent = {
+    id: randomUUID(),
+    at: now(),
+    ...input,
+    ...(input.email ? { email: String(input.email).toLowerCase().slice(0, 240) } : {}),
+  };
+  d.trustAccess.push(event);
+  if (d.trustAccess.length > 10_000) d.trustAccess = d.trustAccess.slice(-10_000);
+  save();
+  return event;
+}
+
+export function listTrustAccess(
+  teamId: string,
+  opts: { kind?: string; status?: string; q?: string; limit?: number } = {}
+): TrustAccessEvent[] {
+  const kind = String(opts.kind || '').trim();
+  const status = String(opts.status || '').trim();
+  const q = String(opts.q || '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(Number(opts.limit) || 200, 2000));
+  return [...load().trustAccess]
+    .filter((e) => e.teamId === teamId)
+    .filter((e) => !kind || e.kind === kind)
+    .filter((e) => !status || e.status === status)
+    .filter((e) => {
+      if (!q) return true;
+      return [e.email, e.name, e.company, e.question, e.documentTitle, e.signerName, e.note]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, limit);
+}
+
+export function getTrustAccess(teamId: string, id: string): TrustAccessEvent | undefined {
+  return load().trustAccess.find((e) => e.id === id && e.teamId === teamId);
+}
+
+export function updateTrustAccess(
+  teamId: string,
+  id: string,
+  patch: Partial<Pick<TrustAccessEvent, 'status' | 'note'>>
+): TrustAccessEvent | undefined {
+  const d = load();
+  const event = d.trustAccess.find((e) => e.id === id && e.teamId === teamId);
+  if (!event) return undefined;
+  if (patch.status !== undefined) event.status = patch.status === 'resolved' ? 'resolved' : 'open';
+  if (patch.note !== undefined) {
+    const note = String(patch.note || '').trim();
+    if (note) event.note = note.slice(0, 1000);
+    else delete event.note;
+  }
+  save();
+  return event;
+}
+
+export function trustStats(teamId: string): { questions: number; unanswered: number; documentViews: number; denied: number; open: number } {
+  const events = load().trustAccess.filter((e) => e.teamId === teamId);
+  return {
+    questions: events.filter((e) => e.kind === 'question').length,
+    unanswered: events.filter((e) => e.kind === 'question' && e.answered === false).length,
+    documentViews: events.filter((e) => e.kind === 'document_view').length,
+    denied: events.filter((e) => e.kind === 'document_denied').length,
+    open: events.filter((e) => e.kind === 'question' && e.answered === false && e.status !== 'resolved').length,
   };
 }
