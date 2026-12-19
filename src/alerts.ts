@@ -36,21 +36,31 @@ export async function notifyErrorAlert(input: ErrorAlertInput): Promise<void> {
     }
   }
   const message = `Remona ${Number(input.status) || 500} ${String(input.method || '')} ${String(input.url || '')}: ${String(input.message || 'Unknown error')}`.slice(0, 500);
+  let isNtfy = false;
+  try {
+    isNtfy = /(^|\.)ntfy\.sh$/i.test(new URL(config.alertWebhookUrl).hostname);
+  } catch {
+    /* invalid URL will be reported by fetch */
+  }
   try {
     const res = await fetch(config.alertWebhookUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        event: 'remona.error',
-        text: message,
-        method: String(input.method || ''),
-        url: String(input.url || ''),
-        status: Number(input.status) || 500,
-        message: String(input.message || 'Unknown error').slice(0, 1000),
-        requestId: input.requestId || null,
-        durationMs: input.durationMs ?? null,
-        at: new Date().toISOString(),
-      }),
+      headers: isNtfy
+        ? { Title: 'Remona server error', Priority: 'high', Tags: 'warning' }
+        : { 'Content-Type': 'application/json' },
+      body: isNtfy
+        ? message
+        : JSON.stringify({
+            event: 'remona.error',
+            text: message,
+            method: String(input.method || ''),
+            url: String(input.url || ''),
+            status: Number(input.status) || 500,
+            message: String(input.message || 'Unknown error').slice(0, 1000),
+            requestId: input.requestId || null,
+            durationMs: input.durationMs ?? null,
+            at: new Date().toISOString(),
+          }),
       signal: AbortSignal.timeout(5000),
     });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);

@@ -26,6 +26,6 @@ Set `REMONA_ALERT_WEBHOOK_URL` to receive a best-effort POST for every 5xx error
 }
 ```
 
-The `text` field makes the payload compatible with Slack incoming webhooks; generic webhooks receive the full JSON. To avoid storms, alerts are rate-limited globally by `REMONA_ALERT_MIN_INTERVAL_MS` (default 60 s) and repeated identical errors are suppressed for five intervals. Alert delivery never blocks or fails the request. `GET /api/health` reports `alerting: { configured, minIntervalMs, sent, failed, lastSentAt, lastError }`.
+The `text` field makes the payload compatible with Slack incoming webhooks; generic webhooks receive the full JSON. If `REMONA_ALERT_WEBHOOK_URL` points at an `ntfy.sh` topic, Remona sends a plain-text notification with a `Remona server error` title instead. To avoid storms, alerts are rate-limited globally by `REMONA_ALERT_MIN_INTERVAL_MS` (default 60 s) and repeated identical errors are suppressed for five intervals. Alert delivery never blocks or fails the request. `GET /api/health` reports `alerting: { configured, minIntervalMs, sent, failed, lastSentAt, lastError }`.
 
 Delivery failures are recorded in the health counters and the error log; check `alerting.lastError` when a webhook is not arriving. For external uptime checks, Uptime Kuma monitor `Remona App` (`https://app.getremona.com/api/health`) runs every 120 s and notifies the ntfy channel.
