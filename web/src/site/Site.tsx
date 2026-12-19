@@ -4,6 +4,7 @@ import SiteHome from './SiteHome';
 import { SiteClaim, SiteDocs, SiteHow, SitePricing } from './SitePages';
 import { SiteGallery } from './SiteGallery';
 import { SitePortal } from './SitePortal';
+import { SiteTrust } from './SiteTrust';
 import { INDUSTRY_MAP, SOLUTION_MAP } from './content';
 import {
   SiteGettingStarted,
@@ -39,15 +40,16 @@ export function Site({ path }: { path: string }) {
   const solution = clean.match(/^\/solutions\/([^/]+)$/);
   const industry = clean.match(/^\/industries\/([^/]+)$/);
   const portal = clean.match(/^\/portal\/([^/]+)$/);
+  const trust = clean.match(/^\/trust\/([^/]+)$/);
   const dynamicTitle = solution
     ? `${SOLUTION_MAP[decodeURIComponent(solution[1])]?.label || 'Use case'} — Remona`
     : industry
       ? `${INDUSTRY_MAP[decodeURIComponent(industry[1])]?.label || 'Industry'} — Remona`
       : '';
   React.useEffect(() => {
-    if (portal) return;
+    if (portal || trust) return;
     document.title = dynamicTitle || TITLES[clean] || 'Remona — live AI agents that demo and onboard users';
-  }, [clean, dynamicTitle, portal]);
+  }, [clean, dynamicTitle, portal, trust]);
 
   if (clean === '/how-it-works' || clean === '/kako-radi') return <SiteHow />;
   if (clean === '/pricing' || clean === '/cene') return <SitePricing />;
@@ -60,6 +62,7 @@ export function Site({ path }: { path: string }) {
   if (clean === '/use-cases') return <SiteUseCases />;
   if (clean === '/industries') return <SiteIndustries />;
   if (portal) return <SitePortal slug={decodeURIComponent(portal[1])} />;
+  if (trust) return <SiteTrust slug={decodeURIComponent(trust[1])} />;
   if (solution) return <SiteSolution slug={decodeURIComponent(solution[1])} />;
   if (industry) return <SiteIndustry slug={decodeURIComponent(industry[1])} />;
   return <SiteHome />;

@@ -1252,3 +1252,62 @@ export type Snapshot = {
   text: string;
   interactive: InteractiveElement[];
 };
+
+/** Trust Center: public security/compliance answers, gated documents and access audit. */
+export type TrustDocumentGate = 'public' | 'email' | 'nda';
+
+export type TrustDocument = {
+  id: string;
+  teamId: string;
+  title: string;
+  slug: string;
+  description?: string;
+  category?: string;
+  gate: TrustDocumentGate;
+  /** Markdown/text returned once access is granted. */
+  content?: string;
+  /** Alternative to content: an external document URL returned once access is granted. */
+  url?: string;
+  /** NDA text shown before acceptance when gate is 'nda'. */
+  ndaText?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TrustCenterSettings = {
+  teamId: string;
+  enabled: boolean;
+  /** Public URL slug: /trust/<slug>. */
+  slug: string;
+  headline: string;
+  intro: string;
+  /** Approved security/compliance knowledge the Trust Center agent answers from. */
+  knowledge: string;
+  contactEmail?: string;
+  updatedAt: string;
+  updatedBy?: string;
+};
+
+export type TrustAccessKind = 'question' | 'document_view' | 'document_denied';
+
+export type TrustAccessEvent = {
+  id: string;
+  teamId: string;
+  at: string;
+  kind: TrustAccessKind;
+  email?: string;
+  name?: string;
+  company?: string;
+  documentId?: string;
+  documentTitle?: string;
+  gate?: TrustDocumentGate;
+  question?: string;
+  answer?: string;
+  answered?: boolean;
+  ndaAccepted?: boolean;
+  signerName?: string;
+  ip?: string;
+  userAgent?: string;
+  status?: 'open' | 'resolved';
+  note?: string;
+};

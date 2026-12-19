@@ -20,11 +20,13 @@ import {
   MessagesSquare,
   Plus,
   Search,
+  ShieldCheck,
   Users,
   Video,
   X,
 } from 'lucide-react';
 import { BorderBeam, NumberTicker, ShinyText } from './components/magic';
+import { TrustCenterAdmin } from './TrustCenterAdmin';
 
 type LinkCard = { label: string; url: string };
 type Sandbox = {
@@ -266,7 +268,7 @@ type CrmWebhookInfo = {
 };
 type OAuthTokenInfo = { client_id: string; client_name: string; user_id?: string | null; scope: string; created_at: string; expires_at: string };
 
-type View = 'library' | 'sessions' | 'ops' | 'meetings' | 'insights' | 'findings' | 'requests' | 'team' | 'billing' | 'voices' | 'developers' | 'editor';
+type View = 'library' | 'sessions' | 'ops' | 'meetings' | 'insights' | 'findings' | 'requests' | 'team' | 'billing' | 'voices' | 'trust' | 'developers' | 'editor';
 
 type EditorForm = {
   name: string;
@@ -551,6 +553,7 @@ const NAV: { id: View; label: string; icon: React.ComponentType<{ size?: number;
   { id: 'team', label: 'Team', icon: Users },
   { id: 'billing', label: 'Billing', icon: CreditCard },
   { id: 'voices', label: 'Voice Studio', icon: AudioLines },
+  { id: 'trust', label: 'Trust Center', icon: ShieldCheck },
   { id: 'developers', label: 'Developers', icon: Code2 },
 ];
 
@@ -10004,6 +10007,8 @@ export function Admin() {
             </div>
           </>
         )}
+
+        {view === 'trust' && <TrustCenterAdmin />}
 
         {view === 'developers' && (
           <>
