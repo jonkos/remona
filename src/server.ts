@@ -22,6 +22,7 @@ import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
 import { buildFunnel, buildFunnelCohorts, normalizeFunnelGroupBy } from './funnels.js';
 import { evaluateGoldenQuestions, normalizeGoldenQuestions } from './evals.js';
+import { generateHelpDocContent, helpDocEmbedSnippet, helpDocKindLabel, normalizeHelpDocKind, publicHelpDoc } from './help-docs.js';
 import { sessionIntelligence } from './intelligence.js';
 import { buildLearningPlan } from './learning.js';
 import { buildRevenueAttribution } from './revenue.js';
@@ -5243,6 +5244,55 @@ app.get('/api/v1/demos/:demo/evals', async (req, reply) => {
   return goldenEvalPayload(flow);
 });
 
+
+app.get('/api/v1/demos/:demo/help-docs', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return helpDocsPayload(req, flow);
+});
+
+app.post('/api/v1/demos/:demo/help-docs/generate', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = generateHelpDocForFlow(req, flow, (req.body || {}) as any);
+  audit(req, 'help_doc.generated', `${flow.name}: ${doc.title} (${doc.kind})`);
+  return reply.code(201).send({ doc: helpDocPayload(req, doc), docs: helpDocsPayload(req, flow).docs });
+});
+
+app.post('/api/v1/demos/:demo/help-docs/:docId/publish', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'published', publishedAt: doc.publishedAt || new Date().toISOString() }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.post('/api/v1/demos/:demo/help-docs/:docId/unpublish', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'draft' }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.delete('/api/v1/demos/:demo/help-docs/:docId', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  store.deleteHelpDoc(doc.id, teamIdFor(req));
+  return { ok: true };
+});
+
 async function applyAutofixForFlow(flow: Flow, teamId?: string, req?: any) {
   const result = applyDemoAutofixes(flow);
   if (!result.applied.length) {
@@ -6470,6 +6520,156 @@ app.post('/api/ops/queue/email/:id/:kind/retry', async (req, reply) => {
 app.post('/api/ops/queue/crm/:id/retry', async (req, reply) => {
   if (!requireStaff(req, reply)) return;
   return retryQueueCrmAction(req, reply);
+});
+
+/* ------------------------------ help center docs ------------------------------ */
+
+function helpDocPayload(req: any, doc: import('./types.js').HelpDoc) {
+  const base = baseFor(req);
+  return {
+    ...doc,
+    typeLabel: helpDocKindLabel(doc.kind),
+    publicUrl: `${base}/help/${encodeURIComponent(doc.slug)}`,
+    embedUrl: `${base}/help/${encodeURIComponent(doc.slug)}?embed=1`,
+    embedSnippet: helpDocEmbedSnippet(base, doc.slug, doc.title),
+  };
+}
+
+function helpDocsPayload(req: any, flow: Flow) {
+  return {
+    demo: flow.slug || flow.token || flow.id,
+    flowId: flow.id,
+    docs: store.listHelpDocs(flow.id, teamIdFor(req)).map((doc) => helpDocPayload(req, doc)),
+  };
+}
+
+function generateHelpDocForFlow(req: any, flow: Flow, body: any) {
+  const kind = normalizeHelpDocKind(body?.kind);
+  const useTranscripts = body?.useTranscripts !== false;
+  const sessions = useTranscripts
+    ? store
+        .allSessions(teamIdFor(req))
+        .filter((session) => session.flowId === flow.id && !session.team)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, 200)
+    : [];
+  const generated = generateHelpDocContent(flow, {
+    kind,
+    ...(typeof body?.title === 'string' && body.title.trim() ? { title: body.title.trim().slice(0, 200) } : {}),
+    useTranscripts,
+    sessions,
+  });
+  const publish = body?.publish === true;
+  const doc = store.createHelpDoc({
+    flowId: flow.id,
+    teamId: flow.teamId,
+    title: generated.title,
+    kind: generated.kind,
+    summary: generated.summary,
+    sections: generated.sections,
+    steps: generated.steps,
+    faq: generated.faq,
+    ...(generated.language ? { language: generated.language } : {}),
+    status: publish ? 'published' : 'draft',
+    ...(publish ? { publishedAt: new Date().toISOString() } : {}),
+    generatedFrom: generated.generatedFrom,
+  });
+  return doc;
+}
+
+app.get('/api/flows/:id/help-docs', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return helpDocsPayload(req, flow);
+});
+
+app.post('/api/flows/:id/help-docs/generate', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const doc = generateHelpDocForFlow(req, flow, (req.body || {}) as any);
+  audit(req, 'help_doc.generated', `${flow.name}: ${doc.title} (${doc.kind}, ${doc.faq.length} FAQ)`);
+  return reply.code(201).send({ doc: helpDocPayload(req, doc), docs: helpDocsPayload(req, flow).docs });
+});
+
+app.get('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, doc) };
+});
+
+app.patch('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const body = (req.body || {}) as any;
+  const patch: Record<string, any> = {};
+  if (body.title !== undefined) {
+    const title = String(body.title || '').trim().slice(0, 200);
+    if (!title) return bad(reply, 'title is required');
+    patch.title = title;
+  }
+  if (body.kind !== undefined) patch.kind = normalizeHelpDocKind(body.kind);
+  if (body.summary !== undefined) patch.summary = String(body.summary || '').slice(0, 1200);
+  if (body.sections !== undefined) {
+    if (!Array.isArray(body.sections)) return bad(reply, 'sections must be a list');
+    patch.sections = body.sections;
+  }
+  if (body.steps !== undefined) {
+    if (!Array.isArray(body.steps)) return bad(reply, 'steps must be a list');
+    patch.steps = body.steps;
+  }
+  if (body.faq !== undefined) {
+    if (!Array.isArray(body.faq)) return bad(reply, 'faq must be a list');
+    patch.faq = body.faq;
+  }
+  if (body.language !== undefined) patch.language = String(body.language || '').slice(0, 20);
+  const updated = store.updateHelpDoc(doc.id, patch, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.updated', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.delete('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const ok = store.deleteHelpDoc(doc.id, teamIdFor(req));
+  if (ok) audit(req, 'help_doc.deleted', doc.title);
+  return ok ? { ok: true } : reply.code(404).send({ error: 'help doc not found' });
+});
+
+app.post('/api/help-docs/:id/publish', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(
+    doc.id,
+    { status: 'published', publishedAt: doc.publishedAt || new Date().toISOString() },
+    teamIdFor(req)
+  );
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.published', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.post('/api/help-docs/:id/unpublish', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'draft' }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.unpublished', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.get('/api/public/help/:slug', async (req, reply) => {
+  const doc = store.getHelpDocBySlug(String((req.params as any).slug || ''));
+  if (!doc || doc.status !== 'published') return reply.code(404).send({ error: 'help doc not found' });
+  const viewed = store.incrementHelpDocViews(doc.id) || doc;
+  const flow = store.getFlow(doc.flowId);
+  return {
+    doc: publicHelpDoc(viewed),
+    demo:
+      flow && flow.status === 'active'
+        ? { slug: flow.slug || flow.token, name: flow.name, product: flow.product || flow.name, url: `/d/${encodeURIComponent(flow.slug || flow.token)}` }
+        : null,
+  };
 });
 
 /* ------------------------------ API v1 ------------------------------ */

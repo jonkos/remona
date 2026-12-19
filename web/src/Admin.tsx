@@ -724,6 +724,11 @@ export function Admin() {
   const [evalBusy, setEvalBusy] = React.useState(false);
   const [evalResult, setEvalResult] = React.useState<any>(null);
   const [evalError, setEvalError] = React.useState('');
+  const [helpDocs, setHelpDocs] = React.useState<any[]>([]);
+  const [helpDocKind, setHelpDocKind] = React.useState('article');
+  const [helpDocTitle, setHelpDocTitle] = React.useState('');
+  const [helpDocBusy, setHelpDocBusy] = React.useState('');
+  const [helpDocMessage, setHelpDocMessage] = React.useState('');
   const [bookmarkletKey, setBookmarkletKey] = React.useState('');
   const [videoWide, setVideoWide] = React.useState(true);
   const [videoTall, setVideoTall] = React.useState(true);
@@ -1247,6 +1252,86 @@ export function Admin() {
       setEvalError(String((err as Error)?.message || err));
     } finally {
       setEvalBusy(false);
+    }
+  };
+
+  const loadHelpDocs = async (flowId: string) => {
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(flowId)}/help-docs`);
+      if (!res.ok) return;
+      const data = await res.json();
+      setHelpDocs(Array.isArray(data.docs) ? data.docs : []);
+    } catch {
+      /* help docs are optional */
+    }
+  };
+
+  const generateHelpDoc = async () => {
+    if (!editingFlow) return;
+    setHelpDocBusy('generate');
+    setHelpDocMessage('');
+    try {
+      const res = await fetch(`/api/flows/${encodeURIComponent(editingFlow.id)}/help-docs/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: helpDocKind,
+          ...(helpDocTitle.trim() ? { title: helpDocTitle.trim() } : {}),
+          useTranscripts: true,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (Array.isArray(data.docs)) setHelpDocs(data.docs);
+      else await loadHelpDocs(editingFlow.id);
+      setHelpDocTitle('');
+      setHelpDocMessage(`Generated “${data.doc?.title || 'help doc'}” (${data.doc?.faq?.length || 0} FAQ answers). Publish it to share or embed.`);
+      flash('Help doc generated');
+      await reloadFlows();
+    } catch (err) {
+      setHelpDocMessage(String((err as Error)?.message || err));
+    } finally {
+      setHelpDocBusy('');
+    }
+  };
+
+  const setHelpDocPublished = async (doc: any, publish: boolean) => {
+    if (!editingFlow) return;
+    setHelpDocBusy(`${publish ? 'publish' : 'unpublish'}:${doc.id}`);
+    setHelpDocMessage('');
+    try {
+      const res = await fetch(`/api/help-docs/${encodeURIComponent(doc.id)}/${publish ? 'publish' : 'unpublish'}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await loadHelpDocs(editingFlow.id);
+      setHelpDocMessage(publish ? `Published at /help/${doc.slug}.` : `Unpublished “${doc.title}”.`);
+      flash(publish ? 'Help doc published' : 'Help doc unpublished');
+    } catch (err) {
+      setHelpDocMessage(String((err as Error)?.message || err));
+    } finally {
+      setHelpDocBusy('');
+    }
+  };
+
+  const deleteHelpDoc = async (doc: any) => {
+    if (!editingFlow) return;
+    if (!window.confirm(`Delete help doc "${doc.title}"?`)) return;
+    setHelpDocBusy(`delete:${doc.id}`);
+    setHelpDocMessage('');
+    try {
+      const res = await fetch(`/api/help-docs/${encodeURIComponent(doc.id)}`, { method: 'DELETE' });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      await loadHelpDocs(editingFlow.id);
+      setHelpDocMessage(`Deleted “${doc.title}”.`);
+    } catch (err) {
+      setHelpDocMessage(String((err as Error)?.message || err));
+    } finally {
+      setHelpDocBusy('');
     }
   };
 
@@ -2119,11 +2204,15 @@ export function Admin() {
     setDriftMessage('');
     setEvalResult(null);
     setEvalError('');
+    setHelpDocs([]);
+    setHelpDocMessage('');
+    setHelpDocTitle('');
     setShareLinks([]);
     setKnowledgeUrlsText('');
     setSaveError('');
     setEditorTab('basics');
     setView('editor');
+    void loadHelpDocs(flow.id);
     try {
       const res = await fetch(`/api/flows/${encodeURIComponent(flow.id)}/links`);
       if (res.ok) {
@@ -5125,6 +5214,85 @@ export function Admin() {
                         />
                       </label>
                     </div>
+                  </div>
+
+                  <div className="dash-inline-panel help-doc-panel">
+                    <div className="dash-inline-title">Help center / Docs</div>
+                    <p className="dash-muted small">
+                      Turn this demo, recent transcripts and approved knowledge into a public help article, onboarding guide or FAQ. Publish it at a shareable link and embed it anywhere with an iframe.
+                    </p>
+                    <div className="help-doc-form">
+                      <label className="dash-field">
+                        <span>Format</span>
+                        <select value={helpDocKind} onChange={(e) => setHelpDocKind(e.target.value)}>
+                          <option value="article">Help article</option>
+                          <option value="onboarding">Onboarding guide</option>
+                          <option value="faq">FAQ</option>
+                        </select>
+                      </label>
+                      <label className="dash-field">
+                        <span>Title (optional)</span>
+                        <input
+                          value={helpDocTitle}
+                          onChange={(e) => setHelpDocTitle(e.target.value)}
+                          placeholder="Leave empty to generate a title"
+                        />
+                      </label>
+                    </div>
+                    <div className="dash-rec-actions">
+                      <button type="button" className="dash-btn primary sm" onClick={() => void generateHelpDoc()} disabled={!editingFlow || helpDocBusy === 'generate'}>
+                        {helpDocBusy === 'generate' ? 'Generating…' : 'Generate help doc'}
+                      </button>
+                      {!editingFlow && <span className="dash-muted small">Save the demo first to generate a help doc.</span>}
+                    </div>
+                    {helpDocMessage && <div className="dash-muted small">{helpDocMessage}</div>}
+                    {helpDocs.length === 0 ? (
+                      <div className="dash-muted small help-doc-empty">No help docs yet. Generate one from this demo’s content.</div>
+                    ) : (
+                      <div className="help-doc-list">
+                        {helpDocs.map((doc: any) => (
+                          <article className="help-doc-card" key={doc.id}>
+                            <div className="help-doc-card-main">
+                              <div className="help-doc-card-title">
+                                <strong>{doc.title}</strong>
+                                <span className={`dash-badge subtle ${doc.status === 'published' ? 'ok' : 'warn'}`}>{doc.status === 'published' ? 'Published' : 'Draft'}</span>
+                                <span className="help-doc-kind">{doc.typeLabel || doc.kind}</span>
+                              </div>
+                              <div className="dash-muted small">
+                                {doc.faq?.length || 0} FAQ · {doc.steps?.length || 0} step{(doc.steps?.length || 0) === 1 ? '' : 's'} · updated {fmtDate(doc.updatedAt)}
+                                {doc.status === 'published' ? ` · ${doc.viewCount || 0} view${(doc.viewCount || 0) === 1 ? '' : 's'}` : ''}
+                              </div>
+                            </div>
+                            <div className="help-doc-actions">
+                              {doc.status === 'published' && (
+                                <a className="dash-btn sm" href={doc.publicUrl} target="_blank" rel="noreferrer">Open</a>
+                              )}
+                              <button type="button" className="dash-btn sm" onClick={() => void copy(doc.status === 'published' ? doc.publicUrl : doc.embedUrl, 'Link copied')} disabled={doc.status !== 'published'}>
+                                Copy link
+                              </button>
+                              <button type="button" className="dash-btn sm" onClick={() => void copy(doc.embedSnippet, 'Embed code copied')} disabled={doc.status !== 'published'}>
+                                Copy embed
+                              </button>
+                              <button
+                                type="button"
+                                className="dash-btn sm"
+                                onClick={() => void setHelpDocPublished(doc, doc.status !== 'published')}
+                                disabled={Boolean(helpDocBusy)}
+                              >
+                                {helpDocBusy === `${doc.status !== 'published' ? 'publish' : 'unpublish'}:${doc.id}`
+                                  ? 'Working…'
+                                  : doc.status === 'published'
+                                    ? 'Unpublish'
+                                    : 'Publish'}
+                              </button>
+                              <button type="button" className="dash-btn sm danger" onClick={() => void deleteHelpDoc(doc)} disabled={Boolean(helpDocBusy)}>
+                                Delete
+                              </button>
+                            </div>
+                          </article>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </>
               )}

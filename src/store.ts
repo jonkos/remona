@@ -51,6 +51,7 @@ import type {
   MarketplaceAuthorProfile,
   MarketplaceReview,
   MarketplaceCollection,
+  HelpDoc,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
@@ -81,6 +82,7 @@ type Db = {
   meetings: Meeting[];
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
+  helpDocs: HelpDoc[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -132,6 +134,7 @@ const COLLECTION_KEYS: Record<string, string> = {
   meetings: 'id',
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
+  helpDocs: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -1009,6 +1012,82 @@ function normalizeAb(raw: unknown): FlowAb | undefined {
   };
 }
 
+function helpSlugify(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+export function normalizeHelpDoc(raw: any): HelpDoc | null {
+  if (!raw || typeof raw !== 'object' || !raw.id || !raw.flowId) return null;
+  const kind = ['article', 'onboarding', 'faq'].includes(raw.kind) ? raw.kind : 'article';
+  const sections = (Array.isArray(raw.sections) ? raw.sections : [])
+    .filter((section: any) => section && (section.heading || section.body))
+    .slice(0, 40)
+    .map((section: any, index: number) => ({
+      id: String(section.id || `section-${index + 1}`),
+      heading: String(section.heading || '').slice(0, 200),
+      body: String(section.body || '').slice(0, 6000),
+      ...(Array.isArray(section.bullets)
+        ? { bullets: section.bullets.map((item: any) => String(item || '').slice(0, 400)).filter(Boolean).slice(0, 20) }
+        : {}),
+    }));
+  const steps = (Array.isArray(raw.steps) ? raw.steps : [])
+    .filter((step: any) => step && (step.title || step.body))
+    .slice(0, 40)
+    .map((step: any, index: number) => ({
+      id: String(step.id || `step-${index + 1}`),
+      title: String(step.title || '').slice(0, 200),
+      body: String(step.body || '').slice(0, 3000),
+      ...(step.screenId ? { screenId: String(step.screenId).slice(0, 80) } : {}),
+      ...(step.image ? { image: String(step.image).slice(0, 1000) } : {}),
+      ...(step.caption ? { caption: String(step.caption).slice(0, 1000) } : {}),
+    }));
+  const faq = (Array.isArray(raw.faq) ? raw.faq : [])
+    .filter((item: any) => item && item.question && item.answer)
+    .slice(0, 100)
+    .map((item: any) => ({
+      question: String(item.question).slice(0, 500),
+      answer: String(item.answer).slice(0, 4000),
+      ...(['golden', 'transcript', 'knowledge', 'starter'].includes(item.source) ? { source: item.source } : {}),
+    }));
+  return {
+    id: String(raw.id),
+    flowId: String(raw.flowId),
+    teamId: String(raw.teamId || DEFAULT_TEAM_ID),
+    slug: helpSlugify(raw.slug || raw.title || 'help-doc') || String(raw.id),
+    title: String(raw.title || 'Help doc').slice(0, 200),
+    kind,
+    summary: String(raw.summary || '').slice(0, 1200),
+    sections,
+    steps,
+    faq,
+    status: raw.status === 'published' ? 'published' : 'draft',
+    ...(raw.language ? { language: String(raw.language).slice(0, 20) } : {}),
+    ...(raw.generatedFrom && typeof raw.generatedFrom === 'object'
+      ? {
+          generatedFrom: {
+            screens: Math.max(0, Number(raw.generatedFrom.screens) || 0),
+            steps: Math.max(0, Number(raw.generatedFrom.steps) || 0),
+            knowledgeChars: Math.max(0, Number(raw.generatedFrom.knowledgeChars) || 0),
+            sessions: Math.max(0, Number(raw.generatedFrom.sessions) || 0),
+            goldenQuestions: Math.max(0, Number(raw.generatedFrom.goldenQuestions) || 0),
+            transcriptQuestions: Math.max(0, Number(raw.generatedFrom.transcriptQuestions) || 0),
+            at: String(raw.generatedFrom.at || now()),
+          },
+        }
+      : {}),
+    viewCount: Math.max(0, Math.round(Number(raw.viewCount) || 0)),
+    createdAt: String(raw.createdAt || now()),
+    updatedAt: String(raw.updatedAt || raw.createdAt || now()),
+    ...(raw.publishedAt ? { publishedAt: String(raw.publishedAt) } : {}),
+  };
+}
+
 export function normalizeFlow(raw: Partial<Flow> & { id: string; name?: string; targetUrl?: string }): Flow {
   const id = raw.id;
   const name = raw.name || 'Product demo';
@@ -1389,6 +1468,9 @@ function load(): Db {
             createdAt: String(collection.createdAt || now()),
             ...(collection.updatedAt ? { updatedAt: String(collection.updatedAt) } : {}),
           })) as MarketplaceCollection[]
+      : [],
+    helpDocs: Array.isArray(loaded?.helpDocs)
+      ? (loaded!.helpDocs as any[]).map((doc) => normalizeHelpDoc(doc)).filter((doc): doc is HelpDoc => Boolean(doc))
       : [],
     oauthClients: Array.isArray(loaded?.oauthClients)
       ? (loaded!.oauthClients as any[]).filter((c) => c && c.id).map((c) => ({
@@ -3288,6 +3370,102 @@ export function deleteMarketplaceCollection(id: string): boolean {
   d.marketplaceCollections.splice(idx, 1);
   save();
   return true;
+}
+
+/* ---------------- help center docs ---------------- */
+
+function uniqueHelpSlug(base: string, excludeId?: string): string {
+  const root = helpSlugify(base) || 'help-doc';
+  const existing = new Set(
+    load()
+      .helpDocs.filter((doc) => doc.id !== excludeId)
+      .map((doc) => doc.slug.toLowerCase())
+  );
+  if (!existing.has(root)) return root;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${root}-${i}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${root}-${randomToken(5)}`;
+}
+
+export function listHelpDocs(flowId?: string, teamId?: string, limit = 200): HelpDoc[] {
+  return [...load().helpDocs]
+    .filter((doc) => (!flowId || doc.flowId === flowId) && (!teamId || doc.teamId === teamId))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .slice(0, Math.max(1, Math.min(500, limit)));
+}
+
+export function getHelpDoc(id: string, teamId?: string): HelpDoc | undefined {
+  const doc = load().helpDocs.find((item) => item.id === id);
+  if (!doc) return undefined;
+  if (teamId && doc.teamId !== teamId) return undefined;
+  return doc;
+}
+
+export function getHelpDocBySlug(slug: string, teamId?: string): HelpDoc | undefined {
+  const key = String(slug || '').toLowerCase();
+  const doc = load().helpDocs.find((item) => item.slug.toLowerCase() === key);
+  if (!doc) return undefined;
+  if (teamId && doc.teamId !== teamId) return undefined;
+  return doc;
+}
+
+export function createHelpDoc(input: Omit<HelpDoc, 'id' | 'slug' | 'viewCount' | 'createdAt' | 'updatedAt'> & { slug?: string }): HelpDoc {
+  const d = load();
+  const doc: HelpDoc = {
+    ...input,
+    id: randomUUID().slice(0, 12),
+    slug: uniqueHelpSlug(input.slug || input.title || 'help-doc'),
+    viewCount: 0,
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  d.helpDocs.push(doc);
+  if (d.helpDocs.length > 2000) d.helpDocs = d.helpDocs.slice(-2000);
+  save();
+  return doc;
+}
+
+export function updateHelpDoc(
+  id: string,
+  patch: Partial<Pick<HelpDoc, 'title' | 'kind' | 'summary' | 'sections' | 'steps' | 'faq' | 'language' | 'status' | 'publishedAt' | 'generatedFrom'>>,
+  teamId?: string
+): HelpDoc | undefined {
+  const doc = getHelpDoc(id, teamId);
+  if (!doc) return undefined;
+  const merged = normalizeHelpDoc({ ...doc, ...patch, updatedAt: now() });
+  if (!merged) return undefined;
+  merged.slug = doc.slug;
+  merged.id = doc.id;
+  merged.flowId = doc.flowId;
+  merged.teamId = doc.teamId;
+  merged.createdAt = doc.createdAt;
+  merged.updatedAt = now();
+  const d = load();
+  const index = d.helpDocs.findIndex((item) => item.id === id);
+  if (index === -1) return undefined;
+  d.helpDocs[index] = merged;
+  save();
+  return merged;
+}
+
+export function deleteHelpDoc(id: string, teamId?: string): boolean {
+  const d = load();
+  const index = d.helpDocs.findIndex((doc) => doc.id === id && (!teamId || doc.teamId === teamId));
+  if (index === -1) return false;
+  d.helpDocs.splice(index, 1);
+  save();
+  return true;
+}
+
+export function incrementHelpDocViews(id: string): HelpDoc | undefined {
+  const doc = getHelpDoc(id);
+  if (!doc) return undefined;
+  doc.viewCount = Math.max(0, Number(doc.viewCount) || 0) + 1;
+  doc.updatedAt = doc.updatedAt;
+  save();
+  return doc;
 }
 
 /* ---------------- MCP OAuth 2.0 ---------------- */
