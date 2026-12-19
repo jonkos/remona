@@ -17,6 +17,7 @@ type PublicFlow = {
   theme?: string;
   ctaLabel?: string;
   ctaUrl?: string;
+  bookingUrl?: string;
   maxMinutes?: number;
   status?: string;
   mode?: string;
@@ -1550,6 +1551,8 @@ export function Widget({ flowKey }: { flowKey: string }) {
 
   const agentReady = wsReady && agentStatus === 'ready';
   const sttAvailableNow = sttEnabled || Boolean(byoEnabled && byoKey.trim());
+  const primaryCtaHref = flow?.ctaUrl || flow?.bookingUrl || '';
+  const primaryCtaLabel = flow?.ctaLabel || (primaryCtaHref ? 'Book a time' : '');
   const statusLabel = paused
     ? 'Paused'
     : transcribing
@@ -2120,12 +2123,12 @@ export function Widget({ flowKey }: { flowKey: string }) {
             </div>
 
             <div className="od-done-actions">
-              {flow?.ctaLabel && flow?.ctaUrl && (
-                <a className="od-btn od-btn-primary" href={flow.ctaUrl} target="_blank" rel="noreferrer">
-                  {flow.ctaLabel}
+              {primaryCtaLabel && primaryCtaHref && (
+                <a className="od-btn od-btn-primary" href={primaryCtaHref} target="_blank" rel="noreferrer">
+                  {primaryCtaLabel}
                 </a>
               )}
-              {!(flow?.ctaLabel && flow?.ctaUrl) &&
+              {!(primaryCtaLabel && primaryCtaHref) &&
                 (flow?.links || []).map((l) => (
                   <a
                     key={l.url + l.label}
@@ -2137,9 +2140,9 @@ export function Widget({ flowKey }: { flowKey: string }) {
                     {l.label}
                   </a>
                 ))}
-              {flow?.ctaLabel &&
+              {primaryCtaLabel &&
                 (flow?.links || [])
-                  .filter((l) => l.label !== flow?.ctaLabel)
+                  .filter((l) => l.label !== primaryCtaLabel && l.url !== primaryCtaHref)
                   .map((l) => (
                     <a key={l.url + l.label} className="od-btn od-btn-ghost" href={l.url} target="_blank" rel="noreferrer">
                       {l.label}

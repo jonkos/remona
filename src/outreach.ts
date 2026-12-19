@@ -28,16 +28,26 @@ function assistantHighlights(session: Session): string[] {
     .slice(-3);
 }
 
-function nextStep(flow: Flow): string {
+function transcriptLines(flow: Flow, session: Session): string[] {
+  const speaker = flow.presenter || 'Agent';
+  return session.transcript
+    .filter((t) => (t.role === 'user' || t.role === 'assistant') && t.text && t.text.trim())
+    .slice(-30)
+    .map((t) => `${t.role === 'user' ? 'You' : speaker}: ${t.text.replace(/\s+/g, ' ').trim().slice(0, 500)}`);
+}
+
+function nextStep(flow: Flow, bookingUrl?: string): string {
   const label = flow.ctaLabel || 'Book a live call';
-  return flow.ctaUrl ? `${label}: ${flow.ctaUrl}` : label;
+  const url = bookingUrl || flow.ctaUrl || '';
+  return url ? `${label}: ${url}` : label;
 }
 
 /** Build a ready-to-send recap email from the visitor's demo call. */
-export function buildRecap(flow: Flow, session: Session): EmailDraft {
+export function buildRecap(flow: Flow, session: Session, bookingUrl?: string): EmailDraft {
   const email = session.visitor?.email || session.lead?.email;
   const questions = visitorQuestions(session);
   const highlights = assistantHighlights(session);
+  const transcript = transcriptLines(flow, session);
   const lines = [
     `Hi ${firstName(session)},`,
     '',
@@ -55,6 +65,11 @@ export function buildRecap(flow: Flow, session: Session): EmailDraft {
     for (const h of highlights) lines.push(`- ${h}`);
     lines.push('');
   }
+  if (transcript.length) {
+    lines.push('Conversation:');
+    for (const line of transcript) lines.push(line);
+    lines.push('');
+  }
   if (session.answers?.length) {
     lines.push('Your qualifying answers:');
     for (const a of session.answers) lines.push(`- ${a.question} ${a.answer}`);
@@ -64,7 +79,7 @@ export function buildRecap(flow: Flow, session: Session): EmailDraft {
   lines.push(
     `You saw ${screens} screen${screens === 1 ? '' : 's'} in ${minutes(session.durationSeconds)}.`,
     '',
-    `Next step: ${nextStep(flow)}`,
+    `Next step: ${nextStep(flow, bookingUrl)}`,
     '',
     `— ${flow.presenter} · ${flow.name}`
   );
@@ -78,7 +93,7 @@ export function buildRecap(flow: Flow, session: Session): EmailDraft {
 }
 
 /** Build a follow-up email draft, due a few days after the call. */
-export function buildFollowUp(flow: Flow, session: Session, delayDays = 3): EmailDraft {
+export function buildFollowUp(flow: Flow, session: Session, delayDays = 3, bookingUrl?: string): EmailDraft {
   const email = session.visitor?.email || session.lead?.email;
   const product = flow.product || flow.name;
   const lines = [
@@ -86,7 +101,7 @@ export function buildFollowUp(flow: Flow, session: Session, delayDays = 3): Emai
     '',
     `I wanted to follow up on your ${flow.name} demo. If ${product} looked useful, the easiest next step is to see it with your own data and workflow.`,
     '',
-    `Next step: ${nextStep(flow)}`,
+    `Next step: ${nextStep(flow, bookingUrl)}`,
     '',
     `If you have a question that we did not cover on the call, just reply to this email.`,
     '',

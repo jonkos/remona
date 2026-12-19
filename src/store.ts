@@ -2487,6 +2487,11 @@ function deriveFindings(session: Session) {
   }
 }
 
+function outreachBookingUrl(flow: Flow): string {
+  const team = getTeam(flow.teamId);
+  return String(team?.handoff?.bookingUrl || flow.ctaUrl || config.bookingUrl || '').trim();
+}
+
 export function endSession(sessionId: string) {
   const s = getSession(sessionId);
   if (!s) return;
@@ -2532,8 +2537,20 @@ export function endSession(sessionId: string) {
   s.summary = buildSummary(s);
   const flow = getFlow(s.flowId);
   if (flow) {
-    s.recap = s.recap || buildRecap(flow, s);
-    if (s.visitor?.email || s.lead?.email) s.followUp = s.followUp || buildFollowUp(flow, s, config.followupDelayDays);
+    const bookingUrl = outreachBookingUrl(flow);
+    if (!s.recap?.sentAt) {
+      s.recap = {
+        ...buildRecap(flow, s, bookingUrl),
+        ...(s.recap?.trackingToken ? { trackingToken: s.recap.trackingToken } : {}),
+      };
+    }
+    if ((s.visitor?.email || s.lead?.email) && !s.followUp?.sentAt) {
+      s.followUp = {
+        ...buildFollowUp(flow, s, config.followupDelayDays, bookingUrl),
+        ...(s.followUp?.trackingToken ? { trackingToken: s.followUp.trackingToken } : {}),
+        ...(s.followUp?.canceledAt ? { canceledAt: s.followUp.canceledAt } : {}),
+      };
+    }
   }
   deriveFindings(s);
   save();
@@ -2628,16 +2645,18 @@ export function generateSessionOutreach(sessionId: string) {
   if (!s) return undefined;
   const flow = getFlow(s.flowId);
   if (!flow) return s;
+  const bookingUrl = outreachBookingUrl(flow);
   s.recap = {
-    ...buildRecap(flow, s),
+    ...buildRecap(flow, s, bookingUrl),
     ...(s.recap?.sentAt ? { sentAt: s.recap.sentAt, provider: s.recap.provider } : {}),
     ...(s.recap?.trackingToken ? { trackingToken: s.recap.trackingToken } : {}),
   };
   if (s.visitor?.email || s.lead?.email) {
     s.followUp = {
-      ...buildFollowUp(flow, s, config.followupDelayDays),
-      ...(s.followUp?.sentAt ? { sentAt: s.followUp.sentAt } : {}),
+      ...buildFollowUp(flow, s, config.followupDelayDays, bookingUrl),
+      ...(s.followUp?.sentAt ? { sentAt: s.followUp.sentAt, provider: s.followUp.provider } : {}),
       ...(s.followUp?.trackingToken ? { trackingToken: s.followUp.trackingToken } : {}),
+      ...(s.followUp?.canceledAt ? { canceledAt: s.followUp.canceledAt } : {}),
     };
   }
   save();

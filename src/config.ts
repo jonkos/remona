@@ -36,6 +36,7 @@ const s3Allowed = !offline || !rawS3Endpoint || isLoopbackUrl(rawS3Endpoint);
 const s3Endpoint = s3Allowed ? rawS3Endpoint : '';
 const s3AccessKeyId = s3Allowed ? process.env.S3_ACCESS_KEY_ID || process.env.R2_ACCESS_KEY_ID || '' : '';
 const s3SecretAccessKey = s3Allowed ? process.env.S3_SECRET_ACCESS_KEY || process.env.R2_SECRET_ACCESS_KEY || '' : '';
+const websiteUrl = String(process.env.REMONA_WEBSITE_URL || '').trim().replace(/\/$/, '');
 
 export const config = {
   root,
@@ -46,7 +47,15 @@ export const config = {
     !['0', 'false', 'off', 'no'].includes(String(process.env.REMONA_BYO_ENABLED || 'on').toLowerCase()),
   port: Number(process.env.PORT || 8787),
   /** Canonical public site URL (for /showcase fallbacks and links when this app hosts only the product). */
-  websiteUrl: String(process.env.REMONA_WEBSITE_URL || '').trim().replace(/\/$/, ''),
+  websiteUrl,
+  /** Optional booking URL used in follow-up emails and the post-demo CTA; defaults to the website claim page. */
+  bookingUrl: String(
+    process.env.REMONA_BOOKING_URL || (websiteUrl ? `${websiteUrl}/claim` : '')
+  )
+    .trim()
+    .replace(/\/$/, ''),
+  /** Send the recap email automatically when a demo ends (or when an email lead arrives afterwards). */
+  autoRecap: ['1', 'true', 'on', 'yes'].includes(String(process.env.REMONA_AUTO_RECAP || '').toLowerCase()),
   /** Optional external TTS worker HTTP service (see src/tts-worker.ts). */
   ttsWorkerUrl: String(process.env.REMONA_TTS_WORKER_URL || '').trim().replace(/\/$/, ''),
   ttsWorkerPort: Math.max(1, Math.min(65535, Number(process.env.REMONA_TTS_WORKER_PORT || 8797))),
