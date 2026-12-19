@@ -128,6 +128,42 @@ export type ScreenDriftReport = {
   results: ScreenDriftResult[];
 };
 
+export type VoiceSampleQuality = 'short' | 'ideal' | 'long';
+export type FlowSelfHeal = {
+  /** Scheduled synthetic monitoring + automatic repair/rollback for this demo. */
+  enabled?: boolean;
+  /** Re-record broken mapped screens when drift is detected. */
+  autoRepair?: boolean;
+  /** Restore the latest healthy snapshot when repair fails. */
+  autoRollback?: boolean;
+  /** Optional webhook that receives self-heal status alerts. */
+  webhookUrl?: string;
+  /** Also post alerts to Slack when SLACK_WEBHOOK_URL is configured. */
+  slack?: boolean;
+  lastRunAt?: string;
+  lastStatus?: 'healthy' | 'degraded' | 'healed' | 'rolled_back' | 'broken';
+  lastMessage?: string;
+  lastAction?: string;
+  lastHealAt?: string;
+  lastRollbackAt?: string;
+  lastAlertAt?: string;
+  lastAlertOk?: boolean;
+  lastAlertDetail?: string;
+  consecutiveFailures?: number;
+};
+
+/** A previously healthy demo configuration kept for self-heal rollback. */
+export type FlowSnapshot = {
+  id: string;
+  flowId: string;
+  teamId: string;
+  createdAt: string;
+  reason: string;
+  healthScore?: number;
+  healthGrade?: string;
+  data: Partial<Flow>;
+};
+
 export type VoiceProfile = {
   id: string;
   teamId: string;
@@ -147,6 +183,10 @@ export type VoiceProfile = {
   baseVoice?: string;
   /** RVC pitch shift in semitones. */
   rvcPitch?: number;
+  /** Measured length of the uploaded reference sample (ZipVoice). */
+  sampleDurationSeconds?: number;
+  /** Short (<30 s), ideal (30–60 s) or long (>60 s) reference sample. */
+  sampleQuality?: VoiceSampleQuality;
   /** Consent record for cloned voices (ZipVoice / RVC). */
   consent?: {
     confirmed: boolean;
@@ -161,6 +201,41 @@ export type VoiceProfile = {
   updatedAt: string;
 };
 
+export type BrandVoiceVariant = {
+  language: string;
+  /** Optional voice profile for this language; omitted means the system default voice. */
+  voiceProfileId?: string;
+};
+
+/** Reusable voice preset: chosen voice, pronunciation dictionary and multilingual variants. */
+export type BrandVoice = {
+  id: string;
+  teamId: string;
+  name: string;
+  description?: string;
+  language: string;
+  /** Primary voice profile; omitted means the system default Kokoro/Piper voice. */
+  voiceProfileId?: string;
+  /** Tone guidance shown to the team and used in preview scripts. */
+  tone?: string;
+  /** Text used by the one-click voice preview. */
+  sampleText?: string;
+  pronunciations: Pronunciation[];
+  variants: BrandVoiceVariant[];
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type BrandVoiceTemplate = {
+  id: string;
+  name: string;
+  description: string;
+  language: string;
+  tone: string;
+  sampleText: string;
+  pronunciations: Pronunciation[];
+};
+
 /** A deterministic quality assertion for a demo answer. */
 export type GoldenQuestion = {
   id?: string;
@@ -171,6 +246,113 @@ export type GoldenQuestion = {
   mustInclude?: string[];
   /** None of these phrases may appear in the retrieved answer. */
   mustNotInclude?: string[];
+};
+
+export type HelpDocKind = 'article' | 'onboarding' | 'faq';
+
+export type HelpDocSection = {
+  id: string;
+  heading: string;
+  body: string;
+  bullets?: string[];
+};
+
+export type HelpDocStep = {
+  id: string;
+  title: string;
+  body: string;
+  screenId?: string;
+  image?: string;
+  caption?: string;
+};
+
+export type HelpDocFaqItem = {
+  question: string;
+  answer: string;
+  source?: 'golden' | 'transcript' | 'knowledge' | 'starter';
+};
+
+export type HelpDoc = {
+  id: string;
+  flowId: string;
+  teamId: string;
+  slug: string;
+  title: string;
+  kind: HelpDocKind;
+  summary: string;
+  sections: HelpDocSection[];
+  steps: HelpDocStep[];
+  faq: HelpDocFaqItem[];
+  status: 'draft' | 'published';
+  language?: string;
+  generatedFrom?: {
+    screens: number;
+    steps: number;
+    knowledgeChars: number;
+    sessions: number;
+    goldenQuestions: number;
+    transcriptQuestions: number;
+    at: string;
+  };
+  viewCount: number;
+  createdAt: string;
+  updatedAt: string;
+  publishedAt?: string;
+};
+
+export type BuyerPersonaId = 'skeptic' | 'cfo' | 'technical' | 'end_user' | 'champion';
+
+export type BuyerPanelTurnResult = {
+  stage: 'discovery' | 'objection' | 'next_step';
+  question: string;
+  answer: string;
+  answered: boolean;
+  score: number;
+  matchedKeywords: string[];
+  missingKeywords: string[];
+};
+
+export type BuyerPanelGap = {
+  personaId: string;
+  personaLabel: string;
+  question: string;
+  reason: string;
+  keywords?: string[];
+};
+
+export type BuyerPanelSuggestedQuestion = GoldenQuestion & {
+  kind: 'regression' | 'gap';
+  personaId: string;
+};
+
+export type BuyerPanelPersonaResult = {
+  personaId: string;
+  label: string;
+  buyerName: string;
+  role: string;
+  goal: string;
+  turns: BuyerPanelTurnResult[];
+  answerScore: number;
+  persuasionScore: number;
+  verdict: 'strong' | 'mixed' | 'weak';
+  gaps: BuyerPanelGap[];
+  summary: string;
+};
+
+export type BuyerPanelRun = {
+  id: string;
+  flowId: string;
+  teamId: string;
+  createdAt: string;
+  mode: 'llm' | 'heuristic';
+  personaIds: string[];
+  personas: BuyerPanelPersonaResult[];
+  score: number;
+  answerScore: number;
+  persuasionScore: number;
+  gaps: BuyerPanelGap[];
+  suggestedQuestions: BuyerPanelSuggestedQuestion[];
+  summary: string;
 };
 
 export type FlowMarketplace = {
@@ -258,12 +440,16 @@ export type Flow = {
   steps: FlowStep[];
   /** Optional branching paths / tasks shown on the demo start screen. */
   branches?: DemoBranch[];
+  /** Localized script, TTS voice, captions and screenshot variants per language. */
+  localizations?: FlowLocalization[];
   mode: FlowMode;
   status: FlowStatus;
   sandbox: SandboxSettings;
   screens: ScreenRecord[];
   /** Latest UI drift check for mapped screens. */
   screenDrift?: ScreenDriftReport;
+  /** Self-healing monitor, repair and rollback settings/state. */
+  selfHeal?: FlowSelfHeal;
   language: string;
   /** Optional voice profile id (cloned or preset voice); empty = system default. */
   voiceProfileId?: string;
@@ -329,6 +515,40 @@ export type FlowAb = {
   startedAt?: string;
 };
 
+export type LocalizationTranslationSource = 'llm' | 'manual' | 'source';
+
+export type FlowLocalizationScreen = {
+  id?: string;
+  title?: string;
+  caption?: string;
+  text?: string;
+  image?: string;
+  url?: string;
+  hotspots?: ScreenHotspot[];
+};
+
+/** One localized variant of a demo: translated script, voice, captions, screenshots and a link. */
+export type FlowLocalization = {
+  id: string;
+  language: string;
+  label?: string;
+  dir: 'ltr' | 'rtl';
+  opening: string;
+  headline: string;
+  ctaLabel: string;
+  steps: FlowStep[];
+  screens: FlowLocalizationScreen[];
+  voiceProfileId?: string;
+  translationSource: LocalizationTranslationSource;
+  captionsUrl?: string;
+  ttsReady?: boolean;
+  ttsGeneratedAt?: string;
+  videoJobId?: string;
+  linkId?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
 /** A selectable branching path or task on the demo start screen. */
 export type DemoBranch = {
   id: string;
@@ -377,7 +597,7 @@ export type EmailDraft = {
 };
 
 export type CrmDelivery = {
-  provider: 'webhook' | 'hubspot' | 'email' | 'slack' | 'salesforce' | 'intercom' | 'pipedrive' | 'monday';
+  provider: 'webhook' | 'hubspot' | 'email' | 'slack' | 'teams' | 'salesforce' | 'intercom' | 'pipedrive' | 'monday';
   ok: boolean;
   at: string;
   detail?: string;
@@ -499,6 +719,20 @@ export type DemoPersonalization = {
   goal?: string;
 };
 
+/** Progress for a demo conversation run by an MCP client instead of the browser widget. */
+export type McpAgentState = {
+  channel: 'mcp';
+  /** Index of the next scripted step to narrate. */
+  stepIndex: number;
+  /** Current mapped screen index, when the demo has recorded screens. */
+  screenIndex?: number;
+  /** True once the scripted tour reached the end or the agent finished. */
+  completed?: boolean;
+  /** Last action returned to the MCP client. */
+  lastAction?: string;
+  updatedAt: string;
+};
+
 export type Session = {
   id: string;
   teamId: string;
@@ -549,12 +783,84 @@ export type Session = {
   branchLabel?: string;
   task?: string;
   /** Visitor asked to speak with a person during the demo. */
-  handoff?: { requestedAt: string; status: 'requested' | 'resolved'; reason?: string; resolvedAt?: string };
+  handoff?: HandoffState;
+  /** Text-only demo conversation driven through the MCP endpoint. */
+  mcpAgent?: McpAgentState;
   /** Throwaway per-visitor sandbox lease, when the demo uses sandbox.perVisitor. */
   sandboxLease?: SandboxLease;
   /** Automatic PII redaction applied to this session at end (or by an admin sweep). */
   redaction?: SessionRedaction;
   createdAt: string;
+};
+
+export type HandoffSlot = {
+  start: string;
+  end: string;
+  label: string;
+  timezone: string;
+};
+
+export type HandoffSuggestedReply = {
+  label: string;
+  text: string;
+};
+
+export type HandoffTranscriptLine = {
+  role: string;
+  text: string;
+  at?: string;
+};
+
+/** Everything an account executive needs to pick up a live demo conversation. */
+export type HandoffBrief = {
+  generatedAt: string;
+  source: 'llm' | 'rules';
+  summary: string;
+  nextStep: string;
+  intent?: string;
+  score?: number;
+  signals?: string[];
+  visitor: {
+    name?: string;
+    email?: string;
+    company?: string;
+    plan?: string;
+    goal?: string;
+  };
+  keyQuestions: string[];
+  suggestedReplies: HandoffSuggestedReply[];
+  slots: HandoffSlot[];
+  bookingUrl?: string;
+  meetingUrl?: string;
+  transcript: HandoffTranscriptLine[];
+};
+
+export type HandoffState = {
+  requestedAt: string;
+  status: 'requested' | 'resolved';
+  reason?: string;
+  resolvedAt?: string;
+  /** Brief, transcript, suggested replies, slots and links sent to the AE. */
+  brief?: HandoffBrief;
+  /** Delivery attempts to Slack, Teams and the generic webhook. */
+  deliveries?: CrmDelivery[];
+  /** Last time at least one destination accepted the handoff notification. */
+  notifiedAt?: string;
+};
+
+export type HandoffSettings = {
+  enabled?: boolean;
+  /** Visitor-facing booking page (Calendly, Cal.com, HubSpot meetings, etc.). */
+  bookingUrl?: string;
+  /** Static AE meeting room (Meet, Zoom, Teams) used in notifications. */
+  meetingUrl?: string;
+  slackWebhookUrl?: string;
+  teamsWebhookUrl?: string;
+  webhookUrl?: string;
+  /** IANA timezone used to label suggested handoff slots. Defaults to UTC. */
+  timezone?: string;
+  ownerName?: string;
+  ownerEmail?: string;
 };
 
 export type MeetingPlatform = 'meet' | 'zoom' | 'teams' | 'custom';
@@ -770,10 +1076,16 @@ export type Team = {
   dataRetentionDays?: number;
   /** Scheduled analytics reports via email/webhook. */
   reporting?: TeamReporting;
+  /** Warm handoff copilot destinations, booking link and slot timezone. */
+  handoff?: HandoffSettings;
+  /** CRM webhook that turns lead and deal events into personalized demo links. */
+  crmWebhook?: CrmWebhookConfig;
   /** Marketplace author profile and author verification state. */
   marketplaceAuthor?: MarketplaceAuthorProfile;
   /** Privacy, PII redaction and recording-consent settings. */
   privacy?: TeamPrivacySettings;
+  /** Reusable brand voice presets for demos, previews and multilingual variants. */
+  brandVoices?: BrandVoice[];
   createdAt: string;
 };
 
@@ -886,11 +1198,47 @@ export type ShareLink = {
   clickKeys?: string[];
   /** Removed links stay resolvable so links already shared keep working. */
   removedAt?: string;
+  /** Revoked links stop resolving immediately and cannot create new sessions. */
+  revokedAt?: string;
   /** Optional ISO expiry; after this time /l/<code> and session creation reject the link. */
   expiresAt?: string;
   /** Require a valid HMAC exp/sig signature on /l/<code> and session creation. */
   signed?: boolean;
+  /** Localized demo language selected by this link (e.g. es, sr, ar). */
+  language?: string;
+  /** Buyer context stored server-side so private details never appear in the URL. */
+  personalization?: DemoPersonalization;
+  /** Present when the link was created automatically from a CRM event. */
+  crm?: CrmLinkMeta;
+  /** Personal walkthrough video queued for this link, when requested. */
+  videoJobId?: string;
   createdAt: string;
+};
+
+export type CrmLinkMeta = {
+  provider?: string;
+  event?: string;
+  externalId?: string;
+  contactId?: string;
+  leadId?: string;
+  dealId?: string;
+  stage?: string;
+  owner?: string;
+  amount?: number;
+  currency?: string;
+};
+
+export type CrmWebhookConfig = {
+  enabled?: boolean;
+  /** SHA-256 of the webhook secret. The plaintext secret is shown once on rotation. */
+  secretHash?: string;
+  /** Short non-secret prefix shown in the dashboard so admins can identify the active secret. */
+  secretPrefix?: string;
+  defaultFlowId?: string;
+  autoVideo?: boolean;
+  defaultTtlHours?: number;
+  lastReceivedAt?: string;
+  updatedAt?: string;
 };
 
 export type InteractiveElement = {
@@ -964,5 +1312,64 @@ export type ConsentRecord = {
   userAgent?: string;
   /** SHA-256 of the canonical proof (subject + purpose + statement + version + grantedAt + IP/UA). */
   proofHash: string;
+  note?: string;
+};
+
+/** Trust Center: public security/compliance answers, gated documents and access audit. */
+export type TrustDocumentGate = 'public' | 'email' | 'nda';
+
+export type TrustDocument = {
+  id: string;
+  teamId: string;
+  title: string;
+  slug: string;
+  description?: string;
+  category?: string;
+  gate: TrustDocumentGate;
+  /** Markdown/text returned once access is granted. */
+  content?: string;
+  /** Alternative to content: an external document URL returned once access is granted. */
+  url?: string;
+  /** NDA text shown before acceptance when gate is 'nda'. */
+  ndaText?: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type TrustCenterSettings = {
+  teamId: string;
+  enabled: boolean;
+  /** Public URL slug: /trust/<slug>. */
+  slug: string;
+  headline: string;
+  intro: string;
+  /** Approved security/compliance knowledge the Trust Center agent answers from. */
+  knowledge: string;
+  contactEmail?: string;
+  updatedAt: string;
+  updatedBy?: string;
+};
+
+export type TrustAccessKind = 'question' | 'document_view' | 'document_denied';
+
+export type TrustAccessEvent = {
+  id: string;
+  teamId: string;
+  at: string;
+  kind: TrustAccessKind;
+  email?: string;
+  name?: string;
+  company?: string;
+  documentId?: string;
+  documentTitle?: string;
+  gate?: TrustDocumentGate;
+  question?: string;
+  answer?: string;
+  answered?: boolean;
+  ndaAccepted?: boolean;
+  signerName?: string;
+  ip?: string;
+  userAgent?: string;
+  status?: 'open' | 'resolved';
   note?: string;
 };

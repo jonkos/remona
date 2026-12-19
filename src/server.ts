@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { Resolver } from 'node:dns/promises';
 import Fastify from 'fastify';
@@ -21,8 +21,19 @@ import { runMeetingBot } from './meeting-bot.js';
 import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
 import { REDACTION_ENTITIES, normalizeRedactionEntities } from './redaction.js';
+import {
+  accessTrustDocument,
+  askTrustQuestion,
+  cleanTrustEmail,
+  cleanTrustText,
+  trustDocumentForClient,
+  trustPublicPayload,
+} from './trust-center.js';
+import { conversationView, endMcpConversation, mcpFlowForSession, sendMcpMessage, startMcpConversation } from './mcp-agent.js';
 import { buildFunnel, buildFunnelCohorts, normalizeFunnelGroupBy } from './funnels.js';
 import { evaluateGoldenQuestions, normalizeGoldenQuestions } from './evals.js';
+import { generateHelpDocContent, helpDocEmbedSnippet, helpDocKindLabel, normalizeHelpDocKind, publicHelpDoc } from './help-docs.js';
+import { applyBuyerPanelQuestions, isBuyerPersonaId, listBuyerPersonas, runBuyerPanel } from './buyer-panel.js';
 import { sessionIntelligence } from './intelligence.js';
 import { buildLearningPlan } from './learning.js';
 import { buildRevenueAttribution } from './revenue.js';
@@ -31,6 +42,7 @@ import { generateFlow, mappedSteps } from './generator.js';
 import { checkScreenDrift, recordScreens } from './recorder.js';
 import { getVideoJob, listVideoJobs, resumeVideoJobs, retryVideoJob, startHighlightExport, startVideoExport, type VideoJob, videoQueueStatus } from './video.js';
 import { buildOpsOverview, buildLiveSessions, buildConversionAlerts, buildOpsQueue } from './ops.js';
+import { runSelfHeal, selfHealSnapshotMeta, type SelfHealResult } from './self-heal.js';
 import { MappedAgent } from './mapped-agent.js';
 import { readUrlsText } from './knowledge.js';
 import { syncKnowledgeConnector } from './connectors.js';
@@ -53,6 +65,20 @@ import {
 import { normalizeLeadRouting, routeLead } from './routing.js';
 import { ALL_ROLES, ROLE_DESCRIPTIONS, invitableRole, isReadOnlyRole, isStaffRole, normalizeRole } from './roles.js';
 import { linkExpired, signedShareLinkUrl, verifyShareLinkSignature } from './signed-links.js';
+import {
+  LOCALIZATION_LANGUAGES,
+  applyManualScript,
+  baseLanguage,
+  directionForLanguage,
+  generateLocalizedScreenshots,
+  localizedFlow,
+  translateFlowScript,
+  writeLocalizationCaptions,
+  type ManualScript,
+  type ScriptTranslation,
+} from './localization.js';
+import { buildHandoffBrief, deliverHandoff, handoffDestinations } from './handoff.js';
+import { cleanPersonalization, personalizationFromParts, personalizeFlow, variantFlow } from './personalize.js';
 import * as store from './store.js';
 import {
   applyPronunciations,
@@ -65,8 +91,18 @@ import {
   synthesize,
   ttsAvailableFor,
   ttsInfo,
+  wavDurationSeconds,
 } from './tts.js';
-import type { ApiKey, Deal, DealStage, DemoPersonalization, Finding, Flow, FlowAb, LeadRoutingSettings, LinkCard, Meeting, ReportFrequency, SandboxLease, SandboxSettings, Session, SessionAlert, Team, TeamBranding, TeamReporting, User, UserRole, VisitorInfo } from './types.js';
+import type { ApiKey, Deal, DealStage, DemoPersonalization, Finding, Flow, FlowAb, FlowLocalization, LeadRoutingSettings, LinkCard, Meeting, ReportFrequency, SandboxLease, SandboxSettings, Session, SessionAlert, Team, TeamBranding, TeamReporting, User, UserRole, VisitorInfo, Pronunciation } from './types.js';
+import {
+  BRAND_VOICE_TEMPLATES,
+  SUPPORTED_LANGUAGES,
+  normalizePronunciations,
+  normalizeVariants,
+  resolveBrandVoiceVariant,
+  sampleQualityFor,
+  supportedLanguage,
+} from './voice-studio.js';
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 await app.register(fastifyWebsocket);
@@ -266,14 +302,16 @@ function isPublicApi(req: any): boolean {
   if (url.startsWith('/api/auth/')) return true;
   if (url === '/api/health' || url === '/api/tts' || url === '/api/stt' || url === '/api/qr' || url === '/api/billing/webhook') return true;
   if (url.startsWith('/api/d/') || url.startsWith('/api/v1/') || url.startsWith('/api/public/')) return true;
+  if (url === '/api/crm/events') return true;
   if (url.startsWith('/api/portal/')) return true;
   if (url.startsWith('/api/marketplace/')) return true;
+  if (url.startsWith('/api/trust/')) return true;
   if (url === '/api/domains/resolve') return true;
   if (url.startsWith('/scim/')) return true;
   if (url.startsWith('/api/track/')) return true;
   if (url.startsWith('/audio/') || url.startsWith('/images/') || url.startsWith('/.well-known/')) return true;
   if (url === '/mcp') return true;
-  if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(lead|rating|answers|visitor|consent)$/.test(url)) return true;
+  if (req.method === 'POST' && /^\/api\/sessions\/[^/]+\/(lead|rating|answers|visitor|handoff|consent)$/.test(url)) return true;
   if (req.method === 'GET' && /^\/api\/consents\/verify\/[^/]+$/.test(url)) return true;
   return false;
 }
@@ -297,6 +335,8 @@ app.addHook('onRequest', async (req, reply) => {
       rule = { bucket: 'reviews', limit: config.rateLimitReviewsPerMin };
     } else if (method === 'POST' && /^\/api\/sessions\/[^/]+\/consent$/.test(url)) {
       rule = { bucket: 'consent', limit: config.rateLimitLeadsPerMin };
+    } else if (method === 'POST' && /^\/api\/trust\/[^/]+\/(ask|documents\/[^/]+\/access)$/.test(url)) {
+      rule = { bucket: 'trust', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && /^\/oauth\/(authorize|token|register|revoke)$/.test(url)) {
       rule = { bucket: 'auth', limit: config.rateLimitAuthPerMin };
     }
@@ -546,19 +586,23 @@ function linkView(req: any, flow: Flow, link: any) {
   const url = link.signed
     ? signedShareLinkUrl(store.getMediaSecret(), baseFor(req), link.code, link.expiresAt)
     : `${baseFor(req)}/l/${link.code}`;
+  const videoJob = link.videoJobId ? getVideoJob(link.videoJobId) : undefined;
   return {
     ...link,
     url,
     expired: linkExpired(link),
+    revoked: Boolean(link.revokedAt),
     sessions: linked.length,
     minutes: Math.round((seconds / 60) * 10) / 10,
     avg_rating: rated.length
       ? Math.round((rated.reduce((a, s) => a + (s.rating || 0), 0) / rated.length) * 10) / 10
       : null,
+    ...(videoJob ? { video: signJob(videoJob) } : {}),
   };
 }
 
 function shareLinkProblem(link: any, values: { exp?: unknown; sig?: unknown }): { status: number; error: string } | null {
+  if (link.revokedAt) return { status: 410, error: 'This demo link has been revoked.' };
   if (linkExpired(link)) return { status: 410, error: 'This demo link has expired.' };
   if (link.signed) {
     const verified = verifyShareLinkSignature(store.getMediaSecret(), link.code, values.exp, values.sig);
@@ -585,6 +629,16 @@ function linkAccessFromBody(body: any): { expiresAt?: string; signed?: boolean }
     out.expiresAt = new Date(Date.now() + hours * 3_600_000).toISOString();
   }
   return out;
+}
+
+function linkPersonalizationFor(flow: Flow, values: Record<string, any>): DemoPersonalization | undefined {
+  const raw = values?.remona_link || values?.linkCode;
+  if (!raw) return undefined;
+  const link = store.findShareLinkByCode(String(raw));
+  if (!link || link.demoId !== flow.id) return undefined;
+  const problem = shareLinkProblem(link, { exp: values?.exp, sig: values?.sig });
+  if (problem) return undefined;
+  return link.personalization;
 }
 
 function requestHostname(req: any): string {
@@ -669,63 +723,6 @@ async function verifyDomainDns(team: any, domain: any): Promise<{ ok: boolean; e
   return { ok: false, error: errors.join('; ').slice(0, 400) };
 }
 
-function cleanPersonalization(input: any = {}): DemoPersonalization | undefined {
-  const out: DemoPersonalization = {};
-  for (const key of ['uid', 'name', 'email', 'company', 'plan', 'goal'] as const) {
-    const value = input?.[key];
-    if (typeof value === 'string' && value.trim()) out[key] = value.trim().slice(0, 240);
-  }
-  return Object.keys(out).length ? out : undefined;
-}
-
-function personalizationFromParts(visitor: any, source: any, extra: any = {}): DemoPersonalization | undefined {
-  const src = source || {};
-  return cleanPersonalization({
-    ...extra,
-    uid: extra?.uid || visitor?.id || src.uid,
-    name: extra?.name || visitor?.name || src.name,
-    email: extra?.email || visitor?.email || src.email,
-    company: extra?.company || visitor?.company || src.company,
-    plan: extra?.plan || src.plan || src.p_plan || src.pricing,
-    goal: extra?.goal || src.goal || src.brief || src.p_goal,
-  });
-}
-
-function applyPersonalizationText(text: string, p?: DemoPersonalization): string {
-  if (!text || !p) return text || '';
-  const values: Record<string, string> = {
-    uid: p.uid || '',
-    name: p.name || '',
-    email: p.email || '',
-    company: p.company || '',
-    plan: p.plan || '',
-    goal: p.goal || '',
-  };
-  const hasPlaceholder = /\{(?:uid|name|email|company|plan|goal)\}/i.test(text);
-  let out = text.replace(/\{(?:uid|name|email|company|plan|goal)\}/gi, (m) => values[m.slice(1, -1).toLowerCase()] || '');
-  if (!hasPlaceholder && (p.name || p.company || p.goal)) {
-    const intro = [
-      p.name ? `Hi ${p.name}.` : 'Hi.',
-      p.company ? `I'll tailor this demo for ${p.company}.` : '',
-      p.goal ? `We'll focus on ${p.goal}.` : '',
-    ]
-      .filter(Boolean)
-      .join(' ');
-    out = out ? `${intro} ${out}` : intro;
-  }
-  return out.replace(/\s+/g, ' ').trim();
-}
-
-function personalizeFlow(flow: Flow, p?: DemoPersonalization): Flow {
-  if (!p) return flow;
-  return {
-    ...flow,
-    opening: applyPersonalizationText(flow.opening, p),
-    headline: applyPersonalizationText(flow.headline, p),
-    ctaLabel: applyPersonalizationText(flow.ctaLabel, p),
-  };
-}
-
 function personalizedLinkFor(req: any, flow: Flow, p: DemoPersonalization): string {
   const url = new URL(`${baseFor(req)}/d/${encodeURIComponent(flow.slug || flow.token)}`);
   for (const key of ['uid', 'email', 'name', 'company', 'plan', 'goal'] as const) {
@@ -734,16 +731,6 @@ function personalizedLinkFor(req: any, flow: Flow, p: DemoPersonalization): stri
   url.searchParams.set('utm_source', 'personalized');
   url.searchParams.set('utm_campaign', flow.slug || flow.name);
   return url.toString();
-}
-
-function variantFlow(flow: Flow, variant?: 'A' | 'B'): Flow {
-  if (variant !== 'B' || !flow.ab?.enabled) return flow;
-  return {
-    ...flow,
-    opening: flow.ab.openingB?.trim() || flow.opening,
-    ctaLabel: flow.ab.ctaLabelB?.trim() || flow.ctaLabel,
-    ctaUrl: flow.ab.ctaUrlB?.trim() || flow.ctaUrl,
-  };
 }
 
 function cleanHexColor(value: unknown): string | undefined {
@@ -850,6 +837,7 @@ function publicFlow(flow: Flow, variant?: 'A' | 'B', personalization?: DemoPerso
     headline: flow.headline,
     presenter: flow.presenter,
     language: flow.language,
+    direction: directionForLanguage(flow.language),
     voiceProfileId: flow.voiceProfileId || null,
     pronunciations: flow.pronunciations || [],
     sttHotwords: flow.sttHotwords || [],
@@ -1637,6 +1625,7 @@ function mapSnakeToCamel(body: any): Record<string, any> {
     agent_mode: 'agentMode',
     listed: 'listed',
     golden_questions: 'goldenQuestions',
+    self_heal: 'selfHeal',
   };
   const known = new Set([
     'name',
@@ -1678,6 +1667,7 @@ function mapSnakeToCamel(body: any): Record<string, any> {
     'agentMode',
     'listed',
     'goldenQuestions',
+    'selfHeal',
     'marketplace',
     'qualify',
     'slug',
@@ -1783,6 +1773,15 @@ function validateFlowPatch(patch: Record<string, any>, teamId?: string): Record<
     }
     if (Object.keys(normalized).length && normalized.installs === undefined) normalized.installs = 0;
     out.marketplace = Object.keys(normalized).length ? normalized : null;
+  }
+  if (out.selfHeal !== undefined) {
+    if (out.selfHeal === null) {
+      out.selfHeal = undefined;
+    } else if (typeof out.selfHeal !== 'object' || Array.isArray(out.selfHeal)) {
+      throw new Error('selfHeal must be an object or null');
+    } else if (out.selfHeal.webhookUrl && !/^https?:\/\//i.test(String(out.selfHeal.webhookUrl))) {
+      throw new Error('selfHeal.webhookUrl must be a valid http(s) URL');
+    }
   }
   if (out.status !== undefined) {
     if (!['active', 'paused', 'archived'].includes(out.status)) {
@@ -3371,6 +3370,16 @@ app.get('/api/privacy/policy', async (req, reply) => {
       subprocessors: '/legal/subprocessors',
       dataResidency: '/legal/data-residency',
     },
+    trustCenter: (() => {
+      const settings = store.getTrustSettings(team.id);
+      return {
+        enabled: settings.enabled,
+        slug: settings.slug,
+        publicUrl: settings.enabled ? `/trust/${settings.slug}` : null,
+        api: `/api/trust/${settings.slug}`,
+        documents: store.listTrustDocuments(team.id).length,
+      };
+    })(),
   };
 });
 
@@ -3387,6 +3396,321 @@ app.get('/legal/:doc', async (req, reply) => {
   const docPath = path.resolve(process.cwd(), 'docs', file);
   if (!fs.existsSync(docPath)) return reply.code(404).send({ error: 'document not found' });
   return reply.type('text/markdown; charset=utf-8').send(fs.readFileSync(docPath, 'utf8'));
+});
+
+/* ------------------------------ Trust Center ------------------------------ */
+
+function trustRequestMeta(req: any) {
+  return {
+    ip: String(req.ip || req.socket?.remoteAddress || req.raw?.socket?.remoteAddress || '').slice(0, 80),
+    userAgent: String(req.headers?.['user-agent'] || '').slice(0, 300),
+  };
+}
+
+function trustSlugInput(value: unknown): string {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+}
+
+function trustSlugValid(slug: string): boolean {
+  return /^[a-z0-9][a-z0-9-]{1,59}$/.test(slug);
+}
+
+function trustDocumentFields(body: any) {
+  const out: any = {};
+  if (body.title !== undefined) out.title = String(body.title || '').trim().slice(0, 200);
+  if (body.slug !== undefined) out.slug = trustSlugInput(body.slug);
+  if (body.description !== undefined) out.description = String(body.description || '').trim().slice(0, 1200);
+  if (body.category !== undefined) out.category = String(body.category || '').trim().slice(0, 60);
+  if (body.gate !== undefined) {
+    const gate = String(body.gate || 'public').toLowerCase();
+    if (!['public', 'email', 'nda'].includes(gate)) throw new Error('gate must be public, email or nda.');
+    out.gate = gate;
+  }
+  if (body.content !== undefined) out.content = String(body.content || '').slice(0, 200_000);
+  if (body.url !== undefined) {
+    const url = String(body.url || '').trim();
+    if (url && !/^https?:\/\//i.test(url) && !url.startsWith('/')) throw new Error('url must start with http(s):// or /.');
+    out.url = url.slice(0, 2000);
+  }
+  if (body.ndaText !== undefined) out.ndaText = String(body.ndaText || '').slice(0, 20_000);
+  return out;
+}
+
+function trustSettingsForPublic(slug: unknown) {
+  const settings = store.findTrustSettingsBySlug(String(slug || ''));
+  return settings && settings.enabled ? settings : undefined;
+}
+
+app.get('/api/trust/:slug', async (req, reply) => {
+  const settings = trustSettingsForPublic((req.params as any).slug);
+  if (!settings) return reply.code(404).send({ error: 'Trust Center not found.' });
+  return { trust: trustPublicPayload(settings.teamId) };
+});
+
+app.post('/api/trust/:slug/ask', async (req, reply) => {
+  const settings = trustSettingsForPublic((req.params as any).slug);
+  if (!settings) return reply.code(404).send({ error: 'Trust Center not found.' });
+  const body = (req.body || {}) as any;
+  const question = cleanTrustText(body.question, 1000);
+  if (!question) return bad(reply, 'question is required');
+  const email = body.email ? cleanTrustEmail(body.email) : '';
+  if (body.email && !email) return bad(reply, 'Enter a valid email address.');
+  try {
+    const result = await askTrustQuestion(
+      settings,
+      { question, ...(email ? { email } : {}), ...(body.name ? { name: body.name } : {}), ...(body.company ? { company: body.company } : {}) },
+      trustRequestMeta(req)
+    );
+    store.addAudit(settings.teamId, undefined, 'trust.question_asked', `${email || 'anonymous'}: ${question.slice(0, 180)}`);
+    return {
+      question,
+      answer: result.answer,
+      answered: result.answered,
+      usedLlm: result.usedLlm,
+      requestId: result.event.id,
+      contactEmail: settings.contactEmail || null,
+    };
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.post('/api/trust/:slug/documents/:docId/access', async (req, reply) => {
+  const settings = trustSettingsForPublic((req.params as any).slug);
+  if (!settings) return reply.code(404).send({ error: 'Trust Center not found.' });
+  const doc = store.findTrustDocument(settings.teamId, String((req.params as any).docId || ''));
+  if (!doc) return reply.code(404).send({ error: 'Document not found.' });
+  const body = (req.body || {}) as any;
+  const outcome = accessTrustDocument(
+    settings,
+    doc,
+    {
+      ...(body.email ? { email: body.email } : {}),
+      ...(body.name ? { name: body.name } : {}),
+      ...(body.company ? { company: body.company } : {}),
+      ndaAccepted: body.ndaAccepted === true || body.ndaAccepted === 'true',
+      ...(body.signerName ? { signerName: body.signerName } : {}),
+      ...(body.note ? { note: body.note } : {}),
+    },
+    trustRequestMeta(req)
+  );
+  const who = body.email ? cleanTrustEmail(body.email) || 'invalid email' : 'anonymous';
+  if (!outcome.ok) {
+    if (outcome.event) store.addAudit(settings.teamId, undefined, 'trust.document_denied', `${who} · ${doc.title}`);
+    return reply.code(outcome.status).send({
+      error: outcome.error,
+      ...(outcome.ndaText ? { ndaText: outcome.ndaText } : {}),
+      ...(outcome.event ? { requestId: outcome.event.id } : {}),
+    });
+  }
+  store.addAudit(settings.teamId, undefined, 'trust.document_viewed', `${who} · ${doc.title}`);
+  return {
+    ...outcome,
+    document: outcome.document ? trustDocumentForClient(outcome.document) : null,
+  };
+});
+
+app.get('/api/trust-center', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const settings = store.getTrustSettings(team.id);
+  return {
+    settings,
+    documents: store.listTrustDocuments(team.id),
+    stats: store.trustStats(team.id),
+    publicUrl: `${baseFor(req)}/trust/${settings.slug}`,
+    recentAccess: store.listTrustAccess(team.id, { limit: 20 }),
+  };
+});
+
+app.patch('/api/trust-center', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const patch: any = {};
+  if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled);
+  if (body.slug !== undefined) {
+    const slug = trustSlugInput(body.slug);
+    if (!trustSlugValid(slug)) return bad(reply, 'Slug must be 2-60 characters using letters, numbers and dashes.');
+    if (store.trustSlugInUse(slug, team.id)) return reply.code(409).send({ error: 'That Trust Center slug is already in use.' });
+    patch.slug = slug;
+  }
+  if (body.headline !== undefined) {
+    const headline = String(body.headline || '').trim().slice(0, 160);
+    if (!headline) return bad(reply, 'headline is required');
+    patch.headline = headline;
+  }
+  if (body.intro !== undefined) patch.intro = String(body.intro || '').trim().slice(0, 2000);
+  if (body.knowledge !== undefined) {
+    const knowledge = String(body.knowledge || '');
+    if (knowledge.length > 60_000) return bad(reply, 'knowledge must be 60,000 characters or fewer');
+    patch.knowledge = knowledge;
+  }
+  if (body.contactEmail !== undefined) {
+    const raw = String(body.contactEmail || '').trim();
+    if (raw && !cleanTrustEmail(raw)) return bad(reply, 'Enter a valid contact email.');
+    patch.contactEmail = raw.toLowerCase();
+  }
+  const user = (req as any).authUser as User | undefined;
+  const settings = store.updateTrustSettings(team.id, { ...patch, ...(user?.email ? { updatedBy: user.email } : {}) });
+  store.addAudit(team.id, user?.id, 'trust.settings_updated', patch.enabled === undefined ? 'settings' : `enabled=${Boolean(patch.enabled)}`);
+  return { settings };
+});
+
+app.post('/api/trust-center/documents', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  let fields: any;
+  try {
+    fields = trustDocumentFields(req.body || {});
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+  if (!fields.title) return bad(reply, 'title is required');
+  if (!fields.content && !fields.url) return bad(reply, 'Add document content or a URL.');
+  const slug = fields.slug || trustSlugInput(fields.title);
+  if (!trustSlugValid(slug)) return bad(reply, 'Enter a valid document slug.');
+  if (store.trustDocumentSlugInUse(team.id, slug)) return reply.code(409).send({ error: 'Another document already uses that slug.' });
+  const doc = store.createTrustDocument({
+    teamId: team.id,
+    title: fields.title,
+    slug,
+    ...(fields.description !== undefined ? { description: fields.description } : {}),
+    ...(fields.category !== undefined ? { category: fields.category } : {}),
+    ...(fields.gate !== undefined ? { gate: fields.gate } : {}),
+    ...(fields.content ? { content: fields.content } : {}),
+    ...(fields.url ? { url: fields.url } : {}),
+    ...(fields.ndaText ? { ndaText: fields.ndaText } : {}),
+  });
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.document_created', doc.title);
+  return reply.code(201).send({ document: doc });
+});
+
+app.patch('/api/trust-center/documents/:id', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const existing = store.getTrustDocument(team.id, String((req.params as any).id || ''));
+  if (!existing) return reply.code(404).send({ error: 'Document not found.' });
+  let fields: any;
+  try {
+    fields = trustDocumentFields(req.body || {});
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+  if (fields.title !== undefined && !fields.title) return bad(reply, 'title is required');
+  if (fields.slug !== undefined) {
+    if (!trustSlugValid(fields.slug)) return bad(reply, 'Enter a valid document slug.');
+    if (store.trustDocumentSlugInUse(team.id, fields.slug, existing.id)) {
+      return reply.code(409).send({ error: 'Another document already uses that slug.' });
+    }
+  }
+  const nextContent = fields.content !== undefined ? fields.content : existing.content;
+  const nextUrl = fields.url !== undefined ? fields.url : existing.url;
+  if (!nextContent && !nextUrl) return bad(reply, 'Document needs content or a URL.');
+  const updated = store.updateTrustDocument(team.id, existing.id, fields);
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.document_updated', updated?.title || existing.title);
+  return { document: updated };
+});
+
+app.delete('/api/trust-center/documents/:id', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const existing = store.getTrustDocument(team.id, String((req.params as any).id || ''));
+  if (!existing) return reply.code(404).send({ error: 'Document not found.' });
+  store.deleteTrustDocument(team.id, existing.id);
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.document_deleted', existing.title);
+  return { ok: true };
+});
+
+app.get('/api/trust-center/access', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const q = (req.query || {}) as any;
+  return {
+    events: store.listTrustAccess(team.id, {
+      ...(q.kind ? { kind: String(q.kind) } : {}),
+      ...(q.status ? { status: String(q.status) } : {}),
+      ...(q.q ? { q: String(q.q) } : {}),
+      ...(q.limit ? { limit: Number(q.limit) } : {}),
+    }),
+    stats: store.trustStats(team.id),
+  };
+});
+
+app.patch('/api/trust-center/access/:id', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const event = store.updateTrustAccess(team.id, String((req.params as any).id || ''), {
+    ...(body.status !== undefined ? { status: body.status === 'resolved' ? 'resolved' : 'open' } : {}),
+    ...(body.note !== undefined ? { note: String(body.note || '') } : {}),
+  });
+  if (!event) return reply.code(404).send({ error: 'Trust access event not found.' });
+  return { event };
+});
+
+app.get('/api/trust-center/access/export', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const q = (req.query || {}) as any;
+  const format = String(q.format || 'json').toLowerCase() === 'csv' ? 'csv' : 'json';
+  const events = store.listTrustAccess(team.id, {
+    ...(q.kind ? { kind: String(q.kind) } : {}),
+    ...(q.status ? { status: String(q.status) } : {}),
+    ...(q.q ? { q: String(q.q) } : {}),
+    limit: 2000,
+  });
+  store.addAudit(team.id, (req as any).authUser?.id, 'trust.access_exported', `${events.length} event(s) as ${format}`);
+  const fileName = `remona-trust-access-${new Date().toISOString().slice(0, 10)}.${format}`;
+  if (format === 'csv') {
+    const cell = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+    const header = ['at', 'kind', 'email', 'name', 'company', 'document', 'gate', 'question', 'answer', 'answered', 'ndaAccepted', 'signerName', 'status', 'note', 'ip', 'userAgent'];
+    const csv = [
+      header.join(','),
+      ...events.map((e) =>
+        [
+          e.at,
+          e.kind,
+          e.email || '',
+          e.name || '',
+          e.company || '',
+          e.documentTitle || '',
+          e.gate || '',
+          e.question || '',
+          e.answer || '',
+          e.answered === undefined ? '' : e.answered,
+          e.ndaAccepted === undefined ? '' : e.ndaAccepted,
+          e.signerName || '',
+          e.status || '',
+          e.note || '',
+          e.ip || '',
+          e.userAgent || '',
+        ]
+          .map(cell)
+          .join(',')
+      ),
+    ].join('\n');
+    return reply
+      .header('Content-Type', 'text/csv; charset=utf-8')
+      .header('Content-Disposition', `attachment; filename="${fileName}"`)
+      .send(csv);
+  }
+  return reply
+    .header('Content-Disposition', `attachment; filename="${fileName}"`)
+    .send({ exportedAt: new Date().toISOString(), teamId: team.id, count: events.length, events });
 });
 
 app.get('/api/reports/schedule', async (req, reply) => {
@@ -4603,6 +4927,8 @@ app.post('/api/voices', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply) => 
   let rvcIndex: string | undefined;
   let baseVoice: string | undefined;
   let rvcPitch: number | undefined;
+  let sampleDurationSeconds: number | undefined;
+  let sampleQuality: 'short' | 'ideal' | 'long' | undefined;
   const writtenFiles: string[] = [];
   try {
     if (engine === 'zipvoice') {
@@ -4610,6 +4936,8 @@ app.post('/api/voices', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply) => 
       const referenceText = String(body.referenceText || '').trim();
       if (!referenceText) return bad(reply, 'referenceText (exact transcript) is required for zipvoice');
       const wav = decodeReferenceAudio(String(body.audio));
+      sampleDurationSeconds = Math.round(wavDurationSeconds(wav) * 10) / 10;
+      sampleQuality = sampleQualityFor(sampleDurationSeconds);
       fs.mkdirSync(config.tts.voicesDir, { recursive: true });
       const filename = `voice-${randomBytes(8).toString('hex')}.wav`;
       fs.writeFileSync(path.join(config.tts.voicesDir, filename), wav);
@@ -4645,6 +4973,8 @@ app.post('/api/voices', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply) => 
       rvcIndex,
       baseVoice,
       rvcPitch,
+      sampleDurationSeconds,
+      sampleQuality,
       description: body.description ? String(body.description) : undefined,
       ...(needsConsent
         ? {
@@ -4680,11 +5010,15 @@ app.patch('/api/voices/:id', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply
   let referenceAudio = existing.referenceAudio;
   let rvcModel = existing.rvcModel;
   let rvcIndex = existing.rvcIndex;
+  let sampleDurationSeconds = existing.sampleDurationSeconds;
+  let sampleQuality = existing.sampleQuality;
   const oldFiles: string[] = [];
   const newFiles: string[] = [];
   try {
     if (body.audio) {
       const wav = decodeReferenceAudio(String(body.audio));
+      sampleDurationSeconds = Math.round(wavDurationSeconds(wav) * 10) / 10;
+      sampleQuality = sampleQualityFor(sampleDurationSeconds);
       fs.mkdirSync(config.tts.voicesDir, { recursive: true });
       const filename = `voice-${randomBytes(8).toString('hex')}.wav`;
       newFiles.push(path.join(config.tts.voicesDir, filename));
@@ -4726,6 +5060,8 @@ app.patch('/api/voices/:id', { bodyLimit: 140 * 1024 * 1024 }, async (req, reply
       ...(referenceAudio !== existing.referenceAudio ? { referenceAudio } : {}),
       ...(rvcModel !== existing.rvcModel ? { rvcModel } : {}),
       ...(rvcIndex !== existing.rvcIndex ? { rvcIndex } : {}),
+      ...(sampleDurationSeconds !== existing.sampleDurationSeconds ? { sampleDurationSeconds } : {}),
+      ...(sampleQuality !== existing.sampleQuality ? { sampleQuality } : {}),
     }, teamIdFor(req));
     const removedFiles: string[] = [];
     for (const oldFile of oldFiles) {
@@ -4775,6 +5111,193 @@ app.post('/api/voices/:id/consent/revoke', async (req, reply) => {
   if (!profile) return reply.code(404).send({ error: 'voice profile not found' });
   audit(req, 'voice.consent_revoked', profile.name);
   return { profile };
+});
+
+/* ------------------------------ Voice Studio / brand voices ------------------------------ */
+
+function brandVoicePronunciationsFrom(body: any): Pronunciation[] | undefined {
+  let raw = body?.pronunciations;
+  if (raw === undefined && typeof body?.pronunciationsText === 'string') {
+    raw = String(body.pronunciationsText)
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const index = line.indexOf('=');
+        if (index < 0) throw new Error('Each pronunciation line must use: written = spoken');
+        return { from: line.slice(0, index).trim(), to: line.slice(index + 1).trim() };
+      });
+  }
+  if (raw === undefined) return undefined;
+  return normalizePronunciations(raw, { strict: true });
+}
+
+function validateBrandVoiceProfiles(teamId: string, voiceProfileId: string | undefined, variants: Array<{ voiceProfileId?: string }>): void {
+  if (voiceProfileId && !store.getVoiceProfile(voiceProfileId, teamId)) throw new Error('voice profile not found');
+  for (const variant of variants) {
+    if (variant.voiceProfileId && !store.getVoiceProfile(variant.voiceProfileId, teamId)) {
+      throw new Error('variant voice profile not found');
+    }
+  }
+}
+
+app.get('/api/brand-voices', async (req) => {
+  const teamId = teamIdFor(req);
+  return {
+    voices: store.listBrandVoices(teamId),
+    templates: BRAND_VOICE_TEMPLATES,
+    languages: SUPPORTED_LANGUAGES,
+  };
+});
+
+app.get('/api/brand-voices/:id', async (req, reply) => {
+  const voice = store.getBrandVoice(teamIdFor(req), String((req.params as any).id));
+  if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+  return { voice };
+});
+
+app.post('/api/brand-voices', async (req, reply) => {
+  const body = (req.body || {}) as any;
+  const teamId = teamIdFor(req);
+  const name = String(body.name || '').trim();
+  if (!name) return bad(reply, 'name is required');
+  const language = supportedLanguage(body.language || 'en');
+  if (!language) return bad(reply, 'language is not supported');
+  const voiceProfileId = body.voiceProfileId ? String(body.voiceProfileId).trim() : undefined;
+  try {
+    const variants = normalizeVariants(body.variants || [], { strict: true });
+    validateBrandVoiceProfiles(teamId, voiceProfileId, variants);
+    const pronunciations = brandVoicePronunciationsFrom(body) || [];
+    const voice = store.createBrandVoice(teamId, {
+      name,
+      language,
+      voiceProfileId,
+      variants,
+      pronunciations,
+      description: body.description ? String(body.description) : undefined,
+      tone: body.tone ? String(body.tone) : undefined,
+      sampleText: body.sampleText ? String(body.sampleText) : undefined,
+    });
+    if (!voice) return reply.code(404).send({ error: 'team not found' });
+    audit(req, 'brand_voice.created', `${voice.name} · ${voice.language} · ${pronunciations.length} pronunciation(s) · ${variants.length} variant(s)`);
+    return reply.code(201).send({ voice, templates: BRAND_VOICE_TEMPLATES });
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.patch('/api/brand-voices/:id', async (req, reply) => {
+  const body = (req.body || {}) as any;
+  const teamId = teamIdFor(req);
+  const existing = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!existing) return reply.code(404).send({ error: 'brand voice preset not found' });
+  try {
+    let language: string | undefined;
+    if (body.language !== undefined) {
+      language = supportedLanguage(body.language) || undefined;
+      if (!language) return bad(reply, 'language is not supported');
+    }
+    const voiceProfileId = body.voiceProfileId !== undefined ? String(body.voiceProfileId || '').trim() : undefined;
+    const variants = body.variants !== undefined ? normalizeVariants(body.variants, { strict: true }) : undefined;
+    validateBrandVoiceProfiles(teamId, voiceProfileId || undefined, variants || []);
+    const pronunciations = body.pronunciations !== undefined || body.pronunciationsText !== undefined ? brandVoicePronunciationsFrom(body) || [] : undefined;
+    if (body.name !== undefined && !String(body.name || '').trim()) return bad(reply, 'name is required');
+    const voice = store.updateBrandVoice(teamId, existing.id, {
+      ...(body.name !== undefined ? { name: String(body.name) } : {}),
+      ...(body.description !== undefined ? { description: String(body.description || '') } : {}),
+      ...(language !== undefined ? { language } : {}),
+      ...(voiceProfileId !== undefined ? { voiceProfileId: voiceProfileId || null } : {}),
+      ...(body.tone !== undefined ? { tone: String(body.tone || '') } : {}),
+      ...(body.sampleText !== undefined ? { sampleText: String(body.sampleText || '') } : {}),
+      ...(pronunciations !== undefined ? { pronunciations } : {}),
+      ...(variants !== undefined ? { variants } : {}),
+    });
+    if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+    audit(req, 'brand_voice.updated', voice.name);
+    return { voice };
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.delete('/api/brand-voices/:id', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const existing = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!existing) return reply.code(404).send({ error: 'brand voice preset not found' });
+  store.deleteBrandVoice(teamId, existing.id);
+  audit(req, 'brand_voice.deleted', existing.name);
+  return { ok: true };
+});
+
+app.post('/api/brand-voices/:id/preview', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const voice = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+  const body = (req.body || {}) as any;
+  const requested = supportedLanguage(body.language) || voice.language;
+  const resolved = resolveBrandVoiceVariant(voice, requested);
+  const profile = resolved.voiceProfileId ? store.getVoiceProfile(resolved.voiceProfileId, teamId) : undefined;
+  if (resolved.voiceProfileId && !profile) return bad(reply, 'variant voice profile not found');
+  const text = String(body.text || voice.sampleText || 'Hello, this is a short preview of our brand voice.').trim().slice(0, 1000);
+  if (!text) return bad(reply, 'text is required');
+  if (!ttsAvailableFor(resolved.language, profile?.id)) {
+    return reply.code(404).send({ error: 'TTS is not available for this language/voice profile. Check local voices or select another profile.' });
+  }
+  try {
+    const audio = await synthesize(applyPronunciations(text, voice.pronunciations), resolved.language, profile?.id);
+    if (!audio) return bad(reply, 'Nothing to speak');
+    const buf = fs.readFileSync(audio.file);
+    return reply
+      .header('Content-Type', 'audio/wav')
+      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Brand-Voice', voice.name)
+      .header('X-Brand-Voice-Language', resolved.language)
+      .header('X-TTS-Engine', audio.engine)
+      .header('X-TTS-Voice', profile?.name || audio.voice || voice.name)
+      .header('X-TTS-Duration', String(audio.durationSeconds))
+      .send(buf);
+  } catch (err) {
+    return reply.code(500).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/brand-voices/:id/apply', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const voice = store.getBrandVoice(teamId, String((req.params as any).id));
+  if (!voice) return reply.code(404).send({ error: 'brand voice preset not found' });
+  const body = (req.body || {}) as any;
+  const flow = teamFlow(req, String(body.flowId || ''));
+  if (!flow) return reply.code(404).send({ error: 'demo not found' });
+  const requested = supportedLanguage(body.language) || supportedLanguage(flow.language) || voice.language;
+  const resolved = resolveBrandVoiceVariant(voice, requested);
+  const profile = resolved.voiceProfileId ? store.getVoiceProfile(resolved.voiceProfileId, teamId) : undefined;
+  if (resolved.voiceProfileId && !profile) {
+    return bad(reply, 'variant voice profile not found');
+  }
+  if (profile?.consent?.revokedAt) {
+    return reply.code(409).send({ error: 'This voice profile consent was revoked; pick another voice before applying the brand voice.' });
+  }
+  const updated = store.updateFlow(
+    flow.id,
+    {
+      language: resolved.language,
+      voiceProfileId: resolved.voiceProfileId,
+      pronunciations: voice.pronunciations.map((p) => ({ ...p })),
+    },
+    teamId
+  );
+  if (!updated) return reply.code(404).send({ error: 'demo not found' });
+  audit(req, 'brand_voice.applied', `${voice.name} → ${updated.name} (${resolved.language})`);
+  return {
+    ok: true,
+    voice,
+    applied: {
+      language: resolved.language,
+      voiceProfileId: resolved.voiceProfileId || null,
+      pronunciations: voice.pronunciations,
+    },
+    flow: updated,
+  };
 });
 
 app.get('/audio/:name', async (req, reply) => {
@@ -5513,6 +6036,459 @@ app.get('/api/v1/demos/:demo/evals', async (req, reply) => {
   return goldenEvalPayload(flow);
 });
 
+
+app.get('/api/v1/demos/:demo/help-docs', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return helpDocsPayload(req, flow);
+});
+
+app.post('/api/v1/demos/:demo/help-docs/generate', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = generateHelpDocForFlow(req, flow, (req.body || {}) as any);
+  audit(req, 'help_doc.generated', `${flow.name}: ${doc.title} (${doc.kind})`);
+  return reply.code(201).send({ doc: helpDocPayload(req, doc), docs: helpDocsPayload(req, flow).docs });
+});
+
+app.post('/api/v1/demos/:demo/help-docs/:docId/publish', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'published', publishedAt: doc.publishedAt || new Date().toISOString() }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.post('/api/v1/demos/:demo/help-docs/:docId/unpublish', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'draft' }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.delete('/api/v1/demos/:demo/help-docs/:docId', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const doc = store.getHelpDoc(String((req.params as any).docId || ''), teamIdFor(req));
+  if (!doc || doc.flowId !== flow.id) return reply.code(404).send({ error: 'help doc not found' });
+  store.deleteHelpDoc(doc.id, teamIdFor(req));
+  return { ok: true };
+});
+
+app.get('/api/v1/demos/:demo/self-heal', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return selfHealPayload(flow);
+});
+
+app.patch('/api/v1/demos/:demo/self-heal', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  try {
+    const patch = selfHealPatchFromBody((req.body || {}) as any);
+    const updated = store.updateFlow(flow.id, { selfHeal: { ...(flow.selfHeal || {}), ...patch } }, teamIdFor(req));
+    if (!updated) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+    return { ...selfHealPayload(updated), flow: updated };
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/v1/demos/:demo/self-heal/run', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const body = (req.body || {}) as any;
+  try {
+    const result = await runSelfHealWithAlerts(flow, {
+      ...(body.deep !== undefined ? { deep: Boolean(body.deep) } : {}),
+      ...(body.allowAutofix !== undefined ? { allowAutofix: Boolean(body.allowAutofix) } : {}),
+      ...(body.allowRepair !== undefined ? { allowRepair: Boolean(body.allowRepair) } : {}),
+      ...(body.allowRollback !== undefined ? { allowRollback: Boolean(body.allowRollback) } : {}),
+      ...(body.captureSnapshot !== undefined ? { captureSnapshot: Boolean(body.captureSnapshot) } : {}),
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 120) : 'manual self-heal run',
+    });
+    return selfHealRunPayload(result.flow, result);
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/v1/demos/:demo/self-heal/rollback', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  const body = (req.body || {}) as any;
+  const snapshotId = String(body.snapshotId || '').trim();
+  const snapshot = snapshotId
+    ? store.getFlowSnapshot(snapshotId, flow.id, flow.teamId)
+    : store.listFlowSnapshots(flow.id, flow.teamId, 1)[0];
+  if (!snapshot) return reply.code(snapshotId ? 404 : 400).send({ error: snapshotId ? 'snapshot not found' : 'No healthy snapshot saved yet.' });
+  const restored = store.restoreFlowSnapshot(flow.id, snapshot.id, flow.teamId);
+  if (!restored) return reply.code(500).send({ error: 'Could not restore snapshot.' });
+  const nowIso = new Date().toISOString();
+  const updated = store.updateFlow(
+    flow.id,
+    {
+      selfHeal: {
+        ...(restored.selfHeal || {}),
+        lastRunAt: nowIso,
+        lastStatus: 'rolled_back',
+        lastMessage: `Manually rolled back to snapshot ${snapshot.id}.`,
+        lastAction: `rollback: ${snapshot.id}`,
+        lastRollbackAt: nowIso,
+      },
+    },
+    flow.teamId
+  );
+  const finalFlow = updated || restored;
+  return {
+    ...selfHealPayload(finalFlow),
+    flow: finalFlow,
+    rolledBackTo: snapshot.id,
+    snapshot: selfHealSnapshotMeta(snapshot),
+    report: await runDemoChecks(finalFlow, { deep: false }),
+  };
+});
+
+function selfHealPayload(flow: Flow) {
+  return {
+    flowId: flow.id,
+    demo: flow.slug || flow.token || flow.id,
+    selfHeal: {
+      enabled: false,
+      autoRepair: true,
+      autoRollback: true,
+      ...(flow.selfHeal || {}),
+    },
+    snapshots: store.listFlowSnapshots(flow.id, flow.teamId, 10).map(selfHealSnapshotMeta),
+    ...(flow.screenDrift ? { screenDrift: flow.screenDrift } : {}),
+  };
+}
+
+function selfHealPatchFromBody(body: any): Record<string, any> {
+  const patch: Record<string, any> = {};
+  for (const key of ['enabled', 'autoRepair', 'autoRollback', 'slack'] as const) {
+    if (body[key] !== undefined) patch[key] = Boolean(body[key]);
+  }
+  if (body.webhookUrl !== undefined) {
+    const raw = String(body.webhookUrl || '').trim();
+    if (raw) {
+      let parsed: URL;
+      try {
+        parsed = new URL(raw);
+      } catch {
+        throw Object.assign(new Error('webhookUrl must be a valid http(s) URL'), { statusCode: 400 });
+      }
+      if (!/^https?:$/.test(parsed.protocol)) {
+        throw Object.assign(new Error('webhookUrl must be a valid http(s) URL'), { statusCode: 400 });
+      }
+    }
+    patch.webhookUrl = raw.slice(0, 500);
+  }
+  return patch;
+}
+
+async function notifySelfHealAlert(flow: Flow, result: SelfHealResult): Promise<SelfHealResult> {
+  const settings = flow.selfHeal || {};
+  const deliveries: string[] = [];
+  let ok = false;
+  const payload = {
+    event: 'remona.self_heal',
+    status: result.status,
+    demoId: flow.id,
+    demo: flow.slug || flow.token || flow.id,
+    name: flow.name,
+    message: result.message,
+    actions: result.actions,
+    health: result.report.health,
+    checkedAt: result.report.checkedAt,
+    at: new Date().toISOString(),
+  };
+  if (settings.webhookUrl) {
+    if (config.offline) {
+      deliveries.push('webhook skipped: offline mode');
+    } else {
+      try {
+        const res = await fetch(settings.webhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(6000),
+        });
+        if (res.ok) ok = true;
+        deliveries.push(`webhook ${res.ok ? 'ok' : 'failed'}: HTTP ${res.status}`);
+      } catch (err) {
+        deliveries.push(`webhook failed: ${(err as Error)?.message || String(err)}`.slice(0, 200));
+      }
+    }
+  }
+  if (settings.slack) {
+    if (slackConfigured()) {
+      const delivery = await postSlack(`Remona self-heal ${result.status} · ${flow.name}: ${result.message}`);
+      if (delivery.ok) ok = true;
+      deliveries.push(`slack ${delivery.ok ? 'ok' : 'failed'}: ${delivery.detail || 'no detail'}`);
+    } else {
+      deliveries.push('slack failed: SLACK_WEBHOOK_URL is not configured');
+    }
+  }
+  if (settings.webhookUrl || settings.slack) {
+    const latest = store.getFlow(flow.id) || flow;
+    const selfHeal = {
+      ...(latest.selfHeal || {}),
+      lastAlertAt: new Date().toISOString(),
+      lastAlertOk: ok,
+      lastAlertDetail: deliveries.join('; ').slice(0, 400),
+    };
+    const updated = store.updateFlow(flow.id, { selfHeal }, flow.teamId);
+    if (updated) result = { ...result, flow: updated };
+  }
+  return result;
+}
+
+async function runSelfHealWithAlerts(flow: Flow, opts: Parameters<typeof runSelfHeal>[1] = {}): Promise<SelfHealResult> {
+  const result = await runSelfHeal(flow, opts);
+  const finalResult = result.alertNeeded ? await notifySelfHealAlert(result.flow, result) : result;
+  return { ...finalResult, flow: store.getFlow(flow.id) || finalResult.flow };
+}
+
+function selfHealRunPayload(flow: Flow, result: SelfHealResult) {
+  return {
+    ...result,
+    flow: result.flow,
+    selfHeal: selfHealPayload(result.flow).selfHeal,
+    snapshots: selfHealPayload(result.flow).snapshots,
+  };
+}
+
+app.get('/api/flows/:id/self-heal', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return selfHealPayload(flow);
+});
+
+app.patch('/api/flows/:id/self-heal', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  try {
+    const patch = selfHealPatchFromBody((req.body || {}) as any);
+    const updated = store.updateFlow(flow.id, { selfHeal: { ...(flow.selfHeal || {}), ...patch } }, teamIdFor(req));
+    if (!updated) return reply.code(404).send({ error: 'flow not found' });
+    audit(req, 'flow.self_heal_updated', `${updated.name}: ${Object.keys(patch).join(', ') || 'no changes'}`);
+    return { ...selfHealPayload(updated), flow: updated };
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/flows/:id/self-heal/run', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const body = (req.body || {}) as any;
+  try {
+    const result = await runSelfHealWithAlerts(flow, {
+      ...(body.deep !== undefined ? { deep: Boolean(body.deep) } : {}),
+      ...(body.allowAutofix !== undefined ? { allowAutofix: Boolean(body.allowAutofix) } : {}),
+      ...(body.allowRepair !== undefined ? { allowRepair: Boolean(body.allowRepair) } : {}),
+      ...(body.allowRollback !== undefined ? { allowRollback: Boolean(body.allowRollback) } : {}),
+      ...(body.captureSnapshot !== undefined ? { captureSnapshot: Boolean(body.captureSnapshot) } : {}),
+      reason: typeof body.reason === 'string' ? body.reason.slice(0, 120) : 'manual self-heal run',
+    });
+    audit(req, 'flow.self_heal_run', `${result.flow.name}: ${result.status}${result.actions.length ? ` (${result.actions.join('; ')})` : ''}`.slice(0, 400));
+    return selfHealRunPayload(result.flow, result);
+  } catch (err) {
+    return reply.code((err as any)?.statusCode || 400).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/flows/:id/self-heal/snapshot', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const body = (req.body || {}) as any;
+  const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim().slice(0, 120) : 'manual snapshot';
+  const captured = store.captureFlowSnapshot(flow, reason);
+  audit(req, 'flow.self_heal_snapshot', `${flow.name}: ${captured.snapshot.id}${captured.created ? ' (created)' : ' (unchanged)'}`);
+  return reply.code(captured.created ? 201 : 200).send({
+    ...selfHealPayload(flow),
+    snapshot: selfHealSnapshotMeta(captured.snapshot),
+    created: captured.created,
+  });
+});
+
+app.post('/api/flows/:id/self-heal/rollback', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const body = (req.body || {}) as any;
+  const snapshotId = String(body.snapshotId || '').trim();
+  const snapshot = snapshotId
+    ? store.getFlowSnapshot(snapshotId, flow.id, flow.teamId)
+    : store.listFlowSnapshots(flow.id, flow.teamId, 1)[0];
+  if (!snapshot) return reply.code(snapshotId ? 404 : 400).send({ error: snapshotId ? 'snapshot not found' : 'No healthy snapshot saved yet.' });
+  const restored = store.restoreFlowSnapshot(flow.id, snapshot.id, flow.teamId);
+  if (!restored) return reply.code(500).send({ error: 'Could not restore snapshot.' });
+  const nowIso = new Date().toISOString();
+  const updated = store.updateFlow(
+    flow.id,
+    {
+      selfHeal: {
+        ...(restored.selfHeal || {}),
+        lastRunAt: nowIso,
+        lastStatus: 'rolled_back',
+        lastMessage: `Manually rolled back to snapshot ${snapshot.id}.`,
+        lastAction: `rollback: ${snapshot.id}`,
+        lastRollbackAt: nowIso,
+      },
+    },
+    flow.teamId
+  );
+  const finalFlow = updated || restored;
+  audit(req, 'flow.self_heal_rollback', `${finalFlow.name}: ${snapshot.id}`);
+  return {
+    ...selfHealPayload(finalFlow),
+    flow: finalFlow,
+    rolledBackTo: snapshot.id,
+    snapshot: selfHealSnapshotMeta(snapshot),
+    report: await runDemoChecks(finalFlow, { deep: false }),
+  };
+});
+
+let selfHealSchedulerRunning = false;
+
+async function runScheduledSelfHeal() {
+  if (selfHealSchedulerRunning) return { busy: true, checked: 0, results: [] as Array<{ flowId: string; status: string }> };
+  selfHealSchedulerRunning = true;
+  const results: Array<{ flowId: string; status: string }> = [];
+  try {
+    for (const team of store.listTeams()) {
+      for (const flow of store.listFlows(false, team.id)) {
+        if (!flow.selfHeal?.enabled || flow.status !== 'active') continue;
+        try {
+          const fresh = store.getFlow(flow.id, team.id) || flow;
+          const result = await runSelfHealWithAlerts(fresh, { deep: true, reason: 'scheduled self-heal' });
+          results.push({ flowId: flow.id, status: result.status });
+        } catch (err) {
+          app.log.error({ err, flowId: flow.id }, 'self-heal scheduled check failed');
+          const failed = store.updateFlow(
+            flow.id,
+            {
+              selfHeal: {
+                ...(flow.selfHeal || {}),
+                lastRunAt: new Date().toISOString(),
+                lastStatus: 'broken',
+                lastMessage: `Scheduled self-heal failed: ${(err as Error)?.message || String(err)}`.slice(0, 400),
+              },
+            },
+            team.id
+          );
+          if (failed) results.push({ flowId: flow.id, status: 'error' });
+        }
+      }
+    }
+  } finally {
+    selfHealSchedulerRunning = false;
+  }
+  return { busy: false, checked: results.length, results };
+}
+
+app.get('/api/v1/demos/:demo/buyer-panel', async (req, reply) => {
+  if (!authorized(req, reply)) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return buyerPanelPayload(flow);
+});
+
+app.post('/api/v1/demos/:demo/buyer-panel/runs', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return createBuyerPanelRun(req, reply, flow);
+});
+
+app.post('/api/v1/demos/:demo/buyer-panel/apply', async (req, reply) => {
+  if (!authorized(req, reply, 'write')) return;
+  const flow = store.findFlow((req.params as any).demo, teamIdFor(req));
+  if (!flow) return reply.code(404).send({ error: 'No demo with that id in your account.' });
+  return applyBuyerPanelRunQuestions(req, reply, flow);
+});
+
+function buyerPanelPayload(flow: Flow) {
+  const runs = store.listBuyerPanelRuns(flow.id, flow.teamId, 10);
+  return {
+    demo: flow.slug || flow.token || flow.id,
+    flowId: flow.id,
+    personas: listBuyerPersonas(),
+    runs,
+    latest: runs[0] || null,
+  };
+}
+
+async function createBuyerPanelRun(req: any, reply: any, flow: Flow) {
+  const body = (req.body || {}) as any;
+  const personaIds = Array.isArray(body.personaIds)
+    ? body.personaIds.map((id: any) => String(id)).filter((id: string) => isBuyerPersonaId(id))
+    : undefined;
+  if (Array.isArray(body.personaIds) && body.personaIds.length && !(personaIds && personaIds.length)) {
+    return bad(reply, 'Select at least one valid buyer persona.');
+  }
+  const run = await runBuyerPanel(flow, {
+    ...(personaIds && personaIds.length ? { personaIds } : {}),
+    useLlm: body.useLlm !== false,
+    teamId: flow.teamId,
+  });
+  store.addBuyerPanelRun(run);
+  audit(req, 'flow.buyer_panel_run', `${flow.name}: ${run.personas.length} personas, score ${run.score}%, ${run.gaps.length} gaps`);
+  return reply.code(201).send({ run, panel: buyerPanelPayload(flow) });
+}
+
+async function applyBuyerPanelRunQuestions(req: any, reply: any, flow: Flow) {
+  const body = (req.body || {}) as any;
+  const runId = String(body.runId || '').trim();
+  const run = runId ? store.getBuyerPanelRun(runId, flow.id) : store.listBuyerPanelRuns(flow.id, flow.teamId, 1)[0];
+  if (!run) return reply.code(runId ? 404 : 400).send({ error: runId ? 'buyer panel run not found' : 'Run the buyer panel first.' });
+  const includeGaps = Boolean(body.includeGaps);
+  const result = applyBuyerPanelQuestions(flow, run, includeGaps);
+  const updated = store.updateFlow(flow.id, { goldenQuestions: result.goldenQuestions }, flow.teamId);
+  if (!updated) return reply.code(404).send({ error: 'flow not found' });
+  audit(req, 'flow.buyer_panel_questions_applied', `${flow.name}: +${result.added} golden questions`);
+  return {
+    flow: updated,
+    goldenQuestions: result.goldenQuestions,
+    added: result.added,
+    skipped: result.skipped,
+    runId: run.id,
+  };
+}
+
+app.get('/api/flows/:id/buyer-panel', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return buyerPanelPayload(flow);
+});
+
+app.post('/api/flows/:id/buyer-panel/runs', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return createBuyerPanelRun(req, reply, flow);
+});
+
+app.post('/api/flows/:id/buyer-panel/apply', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return applyBuyerPanelRunQuestions(req, reply, flow);
+});
+
 async function applyAutofixForFlow(flow: Flow, teamId?: string, req?: any) {
   const result = applyDemoAutofixes(flow);
   if (!result.applied.length) {
@@ -6105,18 +7081,112 @@ app.post('/api/sessions/:id/visitor', async (req, reply) => {
   return { ok: true };
 });
 
+function handoffSettingsView(team: Team | undefined) {
+  const s = team?.handoff || {};
+  return {
+    enabled: s.enabled !== false,
+    bookingUrl: s.bookingUrl || '',
+    meetingUrl: s.meetingUrl || '',
+    slackWebhookUrl: s.slackWebhookUrl || '',
+    teamsWebhookUrl: s.teamsWebhookUrl || '',
+    webhookUrl: s.webhookUrl || '',
+    timezone: s.timezone || 'UTC',
+    ownerName: s.ownerName || '',
+    ownerEmail: s.ownerEmail || '',
+  };
+}
+
+function handoffSettingsPayload(req: any, team: Team | undefined) {
+  return {
+    settings: handoffSettingsView(team),
+    destinations: handoffDestinations(team?.handoff),
+    defaults: {
+      slack: Boolean(config.slackWebhookUrl),
+      publicUrl: baseFor(req),
+    },
+  };
+}
+
+function handoffSessionPayload(session: Session) {
+  return { ...signSession(session), intelligence: sessionIntelligence(session) };
+}
+
+async function runHandoffNotification(req: any, sessionId: string) {
+  const session = store.getSession(sessionId);
+  if (!session) return null;
+  const flow = store.getFlow(session.flowId);
+  if (!flow) return null;
+  const team = store.getTeam(session.teamId);
+  const settings = team?.handoff || {};
+  const base = baseFor(req);
+  const brief = await buildHandoffBrief(session, flow, settings, { baseUrl: base });
+  const withBrief = store.setSessionHandoffBrief(session.id, brief) || session;
+  const deliveries = await deliverHandoff(withBrief, flow, brief, settings, {
+    baseUrl: base,
+    demoUrl: `${base}/d/${flow.slug || flow.token}`,
+    meetingHostUrl: brief.meetingUrl,
+  });
+  store.addSessionHandoffDeliveries(session.id, deliveries);
+  const finalSession = store.getSession(session.id) || withBrief;
+  return { session: finalSession, handoff: finalSession.handoff || null, brief, deliveries };
+}
+
 app.post('/api/sessions/:id/handoff', async (req, reply) => {
   const session = store.getSession(String((req.params as any).id));
   if (!session) return reply.code(404).send({ error: 'session not found' });
   const body = (req.body || {}) as any;
   const updated = store.requestSessionHandoff(session.id, body.reason ? String(body.reason) : 'visitor_clicked');
   const flow = store.getFlow(session.flowId);
-  let delivery = null;
-  if (flow && slackConfigured()) {
-    delivery = await postSlack(`Human handoff requested on ${flow.name}${session.visitor?.email || session.lead?.email ? ` — ${session.visitor?.email || session.lead?.email}` : ''}`);
-    if (delivery) store.addCrmDelivery(session.id, delivery);
-  }
-  return { ok: true, handoff: updated?.handoff || null, ctaUrl: flow?.ctaUrl || null };
+  if (!flow) return { ok: true, handoff: updated?.handoff || null, ctaUrl: null };
+  const result = await runHandoffNotification(req, session.id);
+  return {
+    ok: true,
+    handoff: result?.handoff || updated?.handoff || null,
+    brief: result?.brief || null,
+    deliveries: result?.deliveries || [],
+    ctaUrl: flow.ctaUrl || result?.brief?.bookingUrl || null,
+    bookingUrl: result?.brief?.bookingUrl || null,
+  };
+});
+
+app.get('/api/sessions/:id/handoff', async (req, reply) => {
+  const owned = teamSession(req, String((req.params as any).id));
+  if (!owned) return reply.code(404).send({ error: 'session not found' });
+  const team = store.getTeam(owned.session.teamId);
+  return {
+    handoff: owned.session.handoff || null,
+    destinations: handoffDestinations(team?.handoff),
+  };
+});
+
+app.post('/api/sessions/:id/handoff/notify', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const owned = teamSession(req, String((req.params as any).id));
+  if (!owned) return reply.code(404).send({ error: 'session not found' });
+  const result = await runHandoffNotification(req, owned.session.id);
+  if (!result) return reply.code(404).send({ error: 'demo not found' });
+  audit(req, 'handoff.notified', `${owned.flow.name}: ${result.brief.visitor.email || result.brief.visitor.name || owned.session.id}`);
+  return {
+    ok: true,
+    handoff: result.handoff,
+    brief: result.brief,
+    deliveries: result.deliveries,
+    session: handoffSessionPayload(result.session),
+  };
+});
+
+app.post('/api/sessions/:id/handoff/resolve', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const owned = teamSession(req, String((req.params as any).id));
+  if (!owned) return reply.code(404).send({ error: 'session not found' });
+  const updated = store.resolveSessionHandoff(owned.session.id);
+  if (!updated) return reply.code(409).send({ error: 'This session has no handoff request to resolve.' });
+  audit(req, 'handoff.resolved', `${owned.flow.name}: ${updated.handoff?.brief?.visitor.email || owned.session.id}`);
+  return {
+    ok: true,
+    handoff: updated.handoff || null,
+    session: handoffSessionPayload(updated),
+  };
 });
 
 app.post('/api/sessions/:id/rating', async (req, reply) => {
@@ -6423,11 +7493,16 @@ app.post('/api/flows/:id/links', async (req, reply) => {
   if (!flow) return reply.code(404).send({ error: 'flow not found' });
   const body = (req.body || {}) as any;
   const name = String(body.name || 'Shared link');
-  let opts: { expiresAt?: string; signed?: boolean };
+  let opts: { expiresAt?: string; signed?: boolean; language?: string };
   try {
     opts = linkAccessFromBody(body);
   } catch (err) {
     return bad(reply, (err as Error).message);
+  }
+  if (body.language !== undefined && body.language !== null && body.language !== '') {
+    const language = supportedLanguage(body.language);
+    if (!language) return bad(reply, 'language is not supported');
+    opts.language = language;
   }
   if (opts.signed && !opts.expiresAt) opts.expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
   if (opts.expiresAt && new Date(opts.expiresAt).getTime() <= Date.now()) {
@@ -6453,10 +7528,18 @@ app.patch('/api/links/:id', async (req, reply) => {
   if (access.expiresAt && new Date(access.expiresAt).getTime() <= Date.now()) {
     return bad(reply, 'Link expiry must be in the future.');
   }
-  const patch: { name?: string; expiresAt?: string | null; signed?: boolean } = {};
+  const patch: { name?: string; expiresAt?: string | null; signed?: boolean; language?: string | null } = {};
   if (name !== undefined) patch.name = name;
   if (body.expiresAt !== undefined || body.ttlHours !== undefined) patch.expiresAt = access.expiresAt || null;
   if (body.signed !== undefined) patch.signed = Boolean(access.signed);
+  if (body.language !== undefined) {
+    if (body.language === null || body.language === '') patch.language = null;
+    else {
+      const language = supportedLanguage(body.language);
+      if (!language) return bad(reply, 'language is not supported');
+      patch.language = language;
+    }
+  }
   const link = store.updateShareLink(String((req.params as any).id), patch, teamIdFor(req));
   if (!link) return reply.code(404).send({ error: 'link not found' });
   const flow = store.getFlow(link.demoId, teamIdFor(req));
@@ -6468,6 +7551,663 @@ app.delete('/api/links/:id', async (req, reply) => {
   const link = store.listShareLinks(undefined, teamIdFor(req)).find((l) => l.id === String((req.params as any).id));
   const ok = store.deleteShareLink(String((req.params as any).id), teamIdFor(req));
   return ok ? { ok: true } : reply.code(404).send({ error: 'link not found' });
+});
+
+/* ------------------------------ Localization Studio ------------------------------ */
+
+function localizationLinks(req: any, flow: Flow, teamId: string) {
+  return store
+    .listShareLinks(flow.id, teamId)
+    .filter((link) => Boolean(link.language))
+    .map((link) => linkView(req, flow, link));
+}
+
+function localizationView(req: any, flow: Flow, loc: FlowLocalization, teamId: string) {
+  return {
+    ...loc,
+    links: localizationLinks(req, flow, teamId).filter((link) => baseLanguage(link.language) === baseLanguage(loc.language)),
+  };
+}
+
+function localizationScriptFromBody(body: any): ManualScript | undefined {
+  const source = body?.script && typeof body.script === 'object' && !Array.isArray(body.script) ? body.script : {};
+  const manual: ManualScript = {};
+  for (const key of ['opening', 'headline', 'ctaLabel', 'steps', 'screens'] as const) {
+    if (body?.[key] !== undefined) (manual as any)[key] = body[key];
+    else if (source?.[key] !== undefined) (manual as any)[key] = source[key];
+  }
+  return Object.values(manual).some((value) => value !== undefined) ? manual : undefined;
+}
+
+function currentScript(loc: FlowLocalization): ScriptTranslation {
+  return {
+    opening: loc.opening,
+    headline: loc.headline,
+    ctaLabel: loc.ctaLabel,
+    steps: loc.steps || [],
+    screens: loc.screens || [],
+    source: loc.translationSource,
+  };
+}
+
+function saveLocalizations(flow: Flow, localizations: FlowLocalization[], teamId: string): Flow | undefined {
+  return store.updateFlow(flow.id, { localizations }, teamId);
+}
+
+function findLocalizationOr404(req: any, reply: any, teamId: string): { flow: Flow; loc: FlowLocalization; index: number } | null {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) {
+    reply.code(404).send({ error: 'flow not found' });
+    return null;
+  }
+  const localizations = flow.localizations || [];
+  const index = localizations.findIndex((loc) => loc.id === String((req.params as any).locId));
+  if (index === -1) {
+    reply.code(404).send({ error: 'localization not found' });
+    return null;
+  }
+  return { flow, loc: localizations[index], index };
+}
+
+function normalizeLocalizationVoice(teamId: string, value: unknown): string | undefined {
+  if (value === undefined || value === null || value === '') return undefined;
+  const id = String(value).trim();
+  if (!id) return undefined;
+  if (!store.getVoiceProfile(id, teamId)) throw new Error('voice profile not found');
+  return id;
+}
+
+app.get('/api/flows/:id/localizations', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const teamId = teamIdFor(req);
+  const tts = ttsInfo();
+  return {
+    localizations: (flow.localizations || []).map((loc) => localizationView(req, flow, loc, teamId)),
+    languages: LOCALIZATION_LANGUAGES,
+    baseLanguage: flow.language,
+    tts: { enabled: Boolean(tts.enabled), languages: tts.languages || [], engines: tts.engines || [] },
+  };
+});
+
+app.post('/api/flows/:id/localizations', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const teamId = teamIdFor(req);
+  const body = (req.body || {}) as any;
+  const language = supportedLanguage(body.language);
+  if (!language) return bad(reply, 'language is not supported');
+  if (baseLanguage(language) === baseLanguage(flow.language)) {
+    return bad(reply, 'That is already the demo base language.');
+  }
+  if ((flow.localizations || []).some((loc) => baseLanguage(loc.language) === baseLanguage(language))) {
+    return reply.code(409).send({ error: 'A localization for this language already exists.' });
+  }
+  try {
+    const voiceProfileId =
+      normalizeLocalizationVoice(teamId, body.voiceProfileId) ||
+      store
+        .listVoiceProfiles(teamId)
+        .find((profile) => baseLanguage(profile.language) === baseLanguage(language) && !profile.consent?.revokedAt)?.id;
+    const manual = localizationScriptFromBody(body);
+    const script = await translateFlowScript(flow, language, teamId, manual);
+    const dir = directionForLanguage(language);
+    let screens = script.screens;
+    const warnings: string[] = [];
+    if (body.screenshots !== false && script.source !== 'source') {
+      const rendered = await generateLocalizedScreenshots(screens, dir);
+      screens = rendered.screens;
+      warnings.push(...rendered.warnings);
+    }
+    const nowIso = new Date().toISOString();
+    let loc: FlowLocalization = {
+      id: randomUUID().slice(0, 8),
+      language,
+      ...(body.label ? { label: String(body.label).trim().slice(0, 80) } : {}),
+      dir,
+      opening: script.opening,
+      headline: script.headline,
+      ctaLabel: script.ctaLabel,
+      steps: script.steps,
+      screens,
+      ...(voiceProfileId ? { voiceProfileId } : {}),
+      translationSource: script.source,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    loc.captionsUrl = await writeLocalizationCaptions(loc);
+    let link: ReturnType<typeof store.createShareLink> | undefined;
+    if (body.createLink !== false) {
+      const opts: { expiresAt?: string; signed?: boolean; language?: string } = { language };
+      try {
+        Object.assign(opts, linkAccessFromBody(body));
+      } catch (err) {
+        return bad(reply, (err as Error).message);
+      }
+      if (opts.signed && !opts.expiresAt) opts.expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+      link = store.createShareLink(flow.id, `${flow.name} · ${language}`, teamId, { ...opts, language });
+      loc.linkId = link.id;
+    }
+    const updated = saveLocalizations(flow, [...(flow.localizations || []), loc], teamId);
+    if (!updated) return reply.code(404).send({ error: 'flow not found' });
+    audit(req, 'flow.localization_created', `${flow.name} → ${language} (${script.source})`);
+    return reply.code(201).send({
+      localization: localizationView(req, updated, loc, teamId),
+      link: link ? linkView(req, updated, link) : null,
+      ...(script.source === 'source'
+        ? { warning: 'LLM is not configured; source copy was created. Edit the translated script before publishing.' }
+        : {}),
+      warnings,
+    });
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.patch('/api/flows/:id/localizations/:locId', async (req, reply) => {
+  const owned = findLocalizationOr404(req, reply, teamIdFor(req));
+  if (!owned) return;
+  const teamId = teamIdFor(req);
+  const body = (req.body || {}) as any;
+  try {
+    const voiceProfileId = body.voiceProfileId !== undefined ? normalizeLocalizationVoice(teamId, body.voiceProfileId) : owned.loc.voiceProfileId;
+    const manual = localizationScriptFromBody(body);
+    let script = currentScript(owned.loc);
+    if (manual) script = applyManualScript(owned.flow, manual, currentScript(owned.loc));
+    const next: FlowLocalization = {
+      ...owned.loc,
+      ...(body.label !== undefined ? { ...(String(body.label || '').trim() ? { label: String(body.label).trim().slice(0, 80) } : {}) } : {}),
+      ...(body.label !== undefined && !String(body.label || '').trim() ? { label: undefined } : {}),
+      ...(manual
+        ? {
+            opening: script.opening,
+            headline: script.headline,
+            ctaLabel: script.ctaLabel,
+            steps: script.steps,
+            screens: script.screens,
+            translationSource: 'manual' as const,
+          }
+        : {}),
+      ...(body.voiceProfileId !== undefined ? { voiceProfileId } : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    if (next.label === undefined) delete next.label;
+    if (body.voiceProfileId !== undefined && !voiceProfileId) delete next.voiceProfileId;
+    if ((manual || body.screenshots === true) && body.screenshots !== false && next.screens.some((screen) => screen.image)) {
+      const rendered = await generateLocalizedScreenshots(next.screens, next.dir);
+      next.screens = rendered.screens;
+    }
+    next.captionsUrl = (await writeLocalizationCaptions(next)) || next.captionsUrl;
+    const localizations = [...(owned.flow.localizations || [])];
+    localizations[owned.index] = next;
+    const updated = saveLocalizations(owned.flow, localizations, teamId);
+    if (!updated) return reply.code(404).send({ error: 'flow not found' });
+    audit(req, 'flow.localization_updated', `${owned.flow.name} → ${next.language}`);
+    return { localization: localizationView(req, updated, next, teamId) };
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.delete('/api/flows/:id/localizations/:locId', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const owned = findLocalizationOr404(req, reply, teamId);
+  if (!owned) return;
+  const localizations = (owned.flow.localizations || []).filter((loc) => loc.id !== owned.loc.id);
+  const updated = saveLocalizations(owned.flow, localizations, teamId);
+  if (!updated) return reply.code(404).send({ error: 'flow not found' });
+  if (owned.loc.linkId) store.deleteShareLink(owned.loc.linkId, teamId);
+  if (owned.loc.captionsUrl) {
+    try {
+      fs.unlinkSync(path.join(config.dataDir, 'captions', path.basename(owned.loc.captionsUrl)));
+    } catch {
+      /* ignore */
+    }
+  }
+  audit(req, 'flow.localization_deleted', `${owned.flow.name} → ${owned.loc.language}`);
+  return { ok: true };
+});
+
+app.post('/api/flows/:id/localizations/:locId/preview', async (req, reply) => {
+  const owned = findLocalizationOr404(req, reply, teamIdFor(req));
+  if (!owned) return;
+  const body = (req.body || {}) as any;
+  const profile = owned.loc.voiceProfileId ? store.getVoiceProfile(owned.loc.voiceProfileId, teamIdFor(req)) : undefined;
+  const language = owned.loc.language;
+  if (!ttsAvailableFor(language, profile?.id)) {
+    return reply.code(404).send({ error: 'TTS is not available for this language/voice profile. Check local voices or select another profile.' });
+  }
+  const text = String(body.text || owned.loc.opening || owned.flow.opening || '').trim().slice(0, 2000);
+  if (!text) return bad(reply, 'Nothing to preview');
+  try {
+    const audio = await synthesize(applyPronunciations(text, owned.flow.pronunciations), language, profile?.id);
+    if (!audio) return bad(reply, 'Nothing to speak');
+    const buf = fs.readFileSync(audio.file);
+    const localizations = [...(owned.flow.localizations || [])];
+    localizations[owned.index] = {
+      ...owned.loc,
+      ttsReady: true,
+      ttsGeneratedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    saveLocalizations(owned.flow, localizations, teamIdFor(req));
+    return reply
+      .header('Content-Type', 'audio/wav')
+      .header('Cache-Control', 'public, max-age=86400')
+      .header('X-Localization-Language', language)
+      .header('X-Localization-Direction', owned.loc.dir)
+      .header('X-TTS-Engine', audio.engine)
+      .header('X-TTS-Voice', profile?.name || audio.voice || language)
+      .header('X-TTS-Duration', String(audio.durationSeconds))
+      .send(buf);
+  } catch (err) {
+    return reply.code(500).send({ error: (err as Error).message });
+  }
+});
+
+app.post('/api/flows/:id/localizations/:locId/link', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const owned = findLocalizationOr404(req, reply, teamId);
+  if (!owned) return;
+  const body = (req.body || {}) as any;
+  let opts: { expiresAt?: string; signed?: boolean; language?: string };
+  try {
+    opts = linkAccessFromBody(body);
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+  if (opts.signed && !opts.expiresAt) opts.expiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  if (opts.expiresAt && new Date(opts.expiresAt).getTime() <= Date.now()) return bad(reply, 'Link expiry must be in the future.');
+  const link = store.createShareLink(
+    owned.flow.id,
+    String(body.name || `${owned.flow.name} · ${owned.loc.language}`).slice(0, 120),
+    teamId,
+    { ...opts, language: owned.loc.language }
+  );
+  const localizations = [...(owned.flow.localizations || [])];
+  localizations[owned.index] = { ...owned.loc, linkId: link.id, updatedAt: new Date().toISOString() };
+  const updated = saveLocalizations(owned.flow, localizations, teamId) || owned.flow;
+  audit(req, 'flow.localization_link_created', `${owned.flow.name} → ${owned.loc.language}`);
+  return reply.code(201).send({ link: linkView(req, updated, link), url: linkView(req, updated, link).url });
+});
+
+app.post('/api/flows/:id/localizations/:locId/video', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const owned = findLocalizationOr404(req, reply, teamId);
+  if (!owned) return;
+  const body = (req.body || {}) as any;
+  try {
+    const job = startVideoExport(owned.flow.id, {
+      formats: body.formats,
+      useCaptions: body.useCaptions,
+      template: body.template,
+      music: body.music,
+      language: owned.loc.language,
+      localizationLanguage: owned.loc.language,
+    });
+    const localizations = [...(owned.flow.localizations || [])];
+    localizations[owned.index] = { ...owned.loc, videoJobId: job.id, updatedAt: new Date().toISOString() };
+    saveLocalizations(owned.flow, localizations, teamId);
+    audit(req, 'flow.localization_video_started', `${owned.flow.name} → ${owned.loc.language}`);
+    return reply.code(202).send({ job: signJob(job) });
+  } catch (err) {
+    return bad(reply, (err as Error).message);
+  }
+});
+
+app.get('/api/handoff/settings', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  return handoffSettingsPayload(req, team);
+});
+
+app.patch('/api/handoff/settings', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const next: Record<string, any> = { ...(team.handoff || {}) };
+  if (body.enabled !== undefined) next.enabled = Boolean(body.enabled);
+  for (const key of ['bookingUrl', 'meetingUrl', 'slackWebhookUrl', 'teamsWebhookUrl', 'webhookUrl'] as const) {
+    if (body[key] === undefined) continue;
+    const value = String(body[key] || '').trim();
+    if (value && !/^https?:\/\//i.test(value)) return bad(reply, `${key} must start with http:// or https://.`);
+    if (value) next[key] = value;
+    else delete next[key];
+  }
+  if (body.timezone !== undefined) {
+    const value = String(body.timezone || '').trim();
+    if (value) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
+      } catch {
+        return bad(reply, 'timezone must be a valid IANA timezone such as UTC or Europe/Belgrade.');
+      }
+      next.timezone = value;
+    } else {
+      delete next.timezone;
+    }
+  }
+  if (body.ownerName !== undefined) {
+    const value = String(body.ownerName || '').trim();
+    if (value) next.ownerName = value;
+    else delete next.ownerName;
+  }
+  if (body.ownerEmail !== undefined) {
+    const value = String(body.ownerEmail || '').trim();
+    if (value && !value.includes('@')) return bad(reply, 'ownerEmail must be a valid email address.');
+    if (value) next.ownerEmail = value;
+    else delete next.ownerEmail;
+  }
+  // Store normalization treats a missing field as "keep existing"; empty strings explicitly clear it.
+  for (const key of ['bookingUrl', 'meetingUrl', 'slackWebhookUrl', 'teamsWebhookUrl', 'webhookUrl', 'timezone', 'ownerName', 'ownerEmail'] as const) {
+    if (next[key] === undefined) next[key] = '';
+  }
+  const updated = store.updateTeam(team.id, { handoff: next });
+  if (!updated) return reply.code(404).send({ error: 'team not found' });
+  audit(req, 'handoff.settings_updated', `enabled=${updated.handoff?.enabled !== false} · ${handoffDestinations(updated.handoff).any ? 'destinations configured' : 'no destinations'}`);
+  return handoffSettingsPayload(req, updated);
+});
+
+app.post('/api/links/:id/revoke', async (req, reply) => {
+  const teamId = teamIdFor(req);
+  const existing = store.listShareLinks(undefined, teamId).find((l) => l.id === String((req.params as any).id));
+  if (!existing) return reply.code(404).send({ error: 'link not found' });
+  const link = store.revokeShareLink(existing.id, teamId);
+  if (!link) return reply.code(404).send({ error: 'link not found' });
+  const flow = store.getFlow(link.demoId, teamId);
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  audit(req, 'link.revoked', `${flow.name}: ${link.name}`);
+  return { link: linkView(req, flow, link) };
+});
+
+/* ------------------------------ CRM-triggered personalized demo links ------------------------------ */
+
+function crmWebhookView(req: any, team: Team) {
+  const cfg = team.crmWebhook || {};
+  return {
+    endpoint: `${baseFor(req)}/api/crm/events`,
+    configured: Boolean(cfg.secretHash),
+    enabled: Boolean(cfg.secretHash) && cfg.enabled !== false,
+    prefix: cfg.secretPrefix || null,
+    defaultFlowId: cfg.defaultFlowId || null,
+    autoVideo: Boolean(cfg.autoVideo),
+    defaultTtlHours: cfg.defaultTtlHours !== undefined ? cfg.defaultTtlHours : 168,
+    lastReceivedAt: cfg.lastReceivedAt || null,
+    updatedAt: cfg.updatedAt || null,
+  };
+}
+
+function crmSecretFromRequest(req: any): string {
+  const header = String(req.headers?.['x-remona-crm-secret'] || '').trim();
+  if (header) return header;
+  const auth = String(req.headers?.authorization || '');
+  return auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+}
+
+function pickCrmString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim()) return value.trim();
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value);
+  }
+  return '';
+}
+
+function normalizeCrmEvent(raw: unknown): string | null {
+  const event = String(raw || '').trim().toLowerCase().replace(/[_\s-]+/g, '.');
+  if (/^(lead|contact)\.(created|captured|added)$/.test(event)) return 'lead.created';
+  if (/^(lead|contact)\.updated$/.test(event)) return 'lead.updated';
+  if (/^deal\.(created|added)$/.test(event)) return 'deal.created';
+  if (/^deal\.(updated|stage\.changed|stage\.updated|moved|closed|won|lost)$/.test(event)) return 'deal.updated';
+  return null;
+}
+
+function buildCrmDemoContext(body: any, cfg: any) {
+  const record = body?.record && typeof body.record === 'object' ? body.record : {};
+  const data = body?.data && typeof body.data === 'object' ? body.data : {};
+  const lead = (body?.lead || body?.contact || body?.person || record.lead || record.contact || data.lead || data.contact || {}) as any;
+  const deal = (body?.deal || record.deal || data.deal || {}) as any;
+  const props = {
+    ...(body?.properties && typeof body.properties === 'object' ? body.properties : {}),
+    ...(lead?.properties && typeof lead.properties === 'object' ? lead.properties : {}),
+    ...(deal?.properties && typeof deal.properties === 'object' ? deal.properties : {}),
+    ...(record?.properties && typeof record.properties === 'object' ? record.properties : {}),
+  } as Record<string, any>;
+  const email = pickCrmString(body?.email, lead?.email, deal?.email, props.email, record.email, data.email);
+  const first = pickCrmString(body?.firstname, body?.firstName, lead?.firstname, lead?.firstName, props.firstname, props.first_name, record.firstname);
+  const last = pickCrmString(body?.lastname, body?.lastName, lead?.lastname, lead?.lastName, props.lastname, props.last_name, record.lastname);
+  const name = pickCrmString(
+    body?.name,
+    body?.fullName,
+    lead?.name,
+    lead?.fullName,
+    lead?.contactName,
+    props.name,
+    props.full_name,
+    [first, last].filter(Boolean).join(' '),
+    record.name
+  );
+  const company = pickCrmString(
+    body?.company,
+    body?.companyName,
+    lead?.company,
+    lead?.companyName,
+    lead?.organization,
+    deal?.company,
+    props.company,
+    props.company_name,
+    record.company
+  );
+  const plan = pickCrmString(
+    body?.plan,
+    body?.interest,
+    lead?.plan,
+    lead?.interest,
+    deal?.plan,
+    props.plan,
+    props.plan_name,
+    props.tier,
+    props.product
+  );
+  const goal = pickCrmString(
+    body?.goal,
+    lead?.goal,
+    deal?.goal,
+    props.goal,
+    props.demo_goal,
+    props.next_step,
+    deal?.stage,
+    deal?.stageName,
+    record.goal
+  );
+  const contactId = pickCrmString(lead?.id, lead?.contactId, deal?.contactId, props.contact_id, record.contactId);
+  const leadId = pickCrmString(lead?.id, lead?.leadId, props.lead_id, record.leadId);
+  const dealId = pickCrmString(deal?.id, deal?.dealId, props.deal_id, record.dealId);
+  const externalId = pickCrmString(body?.externalId, deal?.id, lead?.id, email, props.id, record.id, name, company);
+  const amountRaw = Number(body?.amount ?? deal?.amount ?? props.amount);
+  const amount = Number.isFinite(amountRaw) && amountRaw > 0 ? Math.round(amountRaw * 100) / 100 : undefined;
+  const crm = {
+    provider: pickCrmString(body?.provider, body?.source, body?.platform, 'generic').slice(0, 40).toLowerCase(),
+    ...(contactId ? { contactId: contactId.slice(0, 200) } : {}),
+    ...(leadId ? { leadId: leadId.slice(0, 200) } : {}),
+    ...(dealId ? { dealId: dealId.slice(0, 200) } : {}),
+    ...(pickCrmString(deal?.stage, deal?.stageName, props.dealstage, props.stage)
+      ? { stage: pickCrmString(deal?.stage, deal?.stageName, props.dealstage, props.stage).slice(0, 120) }
+      : {}),
+    ...(pickCrmString(body?.owner, lead?.owner, deal?.owner, props.owner, props.hubspot_owner_id)
+      ? { owner: pickCrmString(body?.owner, lead?.owner, deal?.owner, props.owner, props.hubspot_owner_id).slice(0, 160) }
+      : {}),
+    ...(amount ? { amount } : {}),
+    ...(pickCrmString(body?.currency, deal?.currency, props.currency)
+      ? { currency: pickCrmString(body?.currency, deal?.currency, props.currency).slice(0, 12).toUpperCase() }
+      : {}),
+    ...(externalId ? { externalId: externalId.slice(0, 200) } : {}),
+  };
+  const personalization = cleanPersonalization({
+    uid: contactId || leadId || externalId || email,
+    ...(name ? { name } : {}),
+    ...(email ? { email } : {}),
+    ...(company ? { company } : {}),
+    ...(plan ? { plan } : {}),
+    ...(goal ? { goal } : {}),
+  });
+  const label = name || company || email || pickCrmString(deal?.name, deal?.title, props.dealname) || 'Lead';
+  return {
+    personalization,
+    crm,
+    label: label.slice(0, 90),
+    externalId,
+    email,
+    defaultTtlHours: cfg?.defaultTtlHours,
+  };
+}
+
+app.get('/api/crm/webhook', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const links = store
+    .listShareLinks(undefined, team.id)
+    .filter((l) => l.crm)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+    .slice(0, 25)
+    .map((link) => {
+      const flow = store.getFlow(link.demoId, team.id);
+      return flow ? { ...linkView(req, flow, link), demoName: flow.name } : null;
+    })
+    .filter(Boolean);
+  return { webhook: crmWebhookView(req, team), links };
+});
+
+app.patch('/api/crm/webhook', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const body = (req.body || {}) as any;
+  const patch: Record<string, any> = {};
+  if (body.enabled !== undefined) patch.enabled = Boolean(body.enabled);
+  if (body.autoVideo !== undefined) patch.autoVideo = Boolean(body.autoVideo);
+  if (body.defaultFlowId !== undefined) {
+    const raw = String(body.defaultFlowId || '').trim();
+    if (raw) {
+      const flow = store.getFlow(raw, team.id) || store.findFlow(raw, team.id);
+      if (!flow) return bad(reply, 'defaultFlowId does not match a demo in this workspace.');
+      patch.defaultFlowId = flow.id;
+    } else {
+      patch.defaultFlowId = '';
+    }
+  }
+  if (body.defaultTtlHours !== undefined) {
+    if (body.defaultTtlHours === null || body.defaultTtlHours === '') patch.defaultTtlHours = null;
+    else {
+      const hours = Number(body.defaultTtlHours);
+      if (!Number.isFinite(hours) || hours < 0 || hours > 43800) return bad(reply, 'defaultTtlHours must be between 0 and 43800.');
+      patch.defaultTtlHours = Math.round(hours);
+    }
+  }
+  const updated = store.updateCrmWebhook(team.id, patch);
+  if (!updated) return reply.code(400).send({ error: 'Could not save CRM webhook settings.' });
+  audit(req, 'crm.webhook_updated', `autoVideo=${Boolean(updated.config.autoVideo)} · ttl=${updated.config.defaultTtlHours ?? 168}h`);
+  return { webhook: crmWebhookView(req, updated.team) };
+});
+
+app.post('/api/crm/webhook/rotate', async (req, reply) => {
+  if (!requireStaff(req, reply)) return;
+  const team = activeTeamFor(req);
+  if (!team) return reply.code(404).send({ error: 'team not found' });
+  const rotated = store.rotateCrmWebhookSecret(team.id);
+  if (!rotated) return reply.code(404).send({ error: 'team not found' });
+  audit(req, 'crm.webhook_secret_rotated', 'Webhook secret rotated; previous secret is now invalid.');
+  return reply.code(201).send({
+    secret: rotated.secret,
+    secretShownOnce: true,
+    webhook: crmWebhookView(req, rotated.team),
+  });
+});
+
+app.post('/api/crm/events', async (req, reply) => {
+  const team = store.findTeamByCrmSecret(crmSecretFromRequest(req));
+  if (!team) return reply.code(401).send({ error: 'Invalid CRM webhook secret.' });
+  const cfg = team.crmWebhook || {};
+  if (cfg.enabled === false) return reply.code(403).send({ error: 'CRM webhook is paused for this workspace.' });
+  const body = (req.body || {}) as any;
+  const event = normalizeCrmEvent(body.event || body.type || body.action);
+  if (!event) return bad(reply, 'Unsupported CRM event. Send lead.created, lead.updated, deal.created or deal.updated.');
+  const demoKey = pickCrmString(body.demo, body.demoId, body.demoSlug, body.flow, body.flowId, cfg.defaultFlowId);
+  const flow = demoKey
+    ? store.findFlow(demoKey, team.id)
+    : store.listFlows(false, team.id).find((f) => f.status === 'active');
+  if (!flow || flow.status === 'archived') {
+    return bad(reply, 'Choose an active demo for CRM links, or set defaultFlowId in the CRM webhook settings.');
+  }
+  const context = buildCrmDemoContext(body, cfg);
+  if (!context.personalization || !context.externalId) {
+    return bad(reply, 'CRM event needs at least a lead email, name or company so the demo can be personalized.');
+  }
+  const ttlRaw = body.ttlHours !== undefined ? body.ttlHours : (cfg.defaultTtlHours !== undefined ? cfg.defaultTtlHours : 168);
+  const ttlHours = Number(ttlRaw);
+  if (!Number.isFinite(ttlHours) || ttlHours < 0 || ttlHours > 43800) {
+    return bad(reply, 'ttlHours must be between 0 and 43800.');
+  }
+  const expiresAt = ttlHours > 0 ? new Date(Date.now() + ttlHours * 3_600_000).toISOString() : undefined;
+  const crm = { ...context.crm, event };
+  const name = `CRM · ${context.label}`.slice(0, 120);
+  const existing = store.findCrmShareLink(flow.id, team.id, crm.provider, context.externalId);
+  const videoRequested = body.video === true || body.video === 'true' || (body.video === undefined && Boolean(cfg.autoVideo));
+  let videoJob: VideoJob | undefined;
+  let videoError = '';
+  if (videoRequested) {
+    try {
+      const previous = existing?.videoJobId ? getVideoJob(existing.videoJobId) : undefined;
+      if (previous && previous.status !== 'failed') videoJob = previous;
+      else {
+        videoJob = startVideoExport(flow.id, {
+          personalization: context.personalization,
+          language: pickCrmString(body.language, flow.videoLanguage, flow.language) || undefined,
+          template: pickCrmString(body.template) || undefined,
+        });
+      }
+    } catch (err) {
+      videoError = (err as Error).message || String(err);
+    }
+  }
+  let link = existing && !existing.removedAt
+    ? store.updateShareLink(
+        existing.id,
+        {
+          name,
+          personalization: context.personalization,
+          crm,
+          expiresAt: expiresAt || null,
+          signed: true,
+          ...(videoJob ? { videoJobId: videoJob.id } : {}),
+        },
+        team.id
+      )
+    : undefined;
+  const created = !link;
+  if (!link) {
+    link = store.createShareLink(flow.id, name, team.id, {
+      expiresAt,
+      signed: true,
+      personalization: context.personalization,
+      crm,
+      ...(videoJob ? { videoJobId: videoJob.id } : {}),
+      codeLength: 14,
+    });
+  }
+  store.touchCrmWebhook(team.id);
+  store.addAudit(team.id, undefined, 'crm.link_created', `${flow.name}: ${link.name} (${event})`);
+  const view = linkView(req, flow, link);
+  return reply.code(created ? 201 : 200).send({
+    ok: true,
+    event,
+    link: view,
+    url: view.url,
+    ...(videoJob ? { video: signJob(videoJob) } : {}),
+    ...(videoError ? { videoError } : {}),
+  });
 });
 
 app.get('/api/oauth/tokens', async (req, reply) => {
@@ -6581,11 +8321,21 @@ function serveShowcaseFile(reply: any, name: string) {
 app.get('/showcase', async (_req, reply) => serveShowcaseFile(reply, 'index.html'));
 app.get('/showcase/:name', async (req, reply) => serveShowcaseFile(reply, String((req.params as any).name || '')));
 
+function publicRequestLink(flow: Flow, values: Record<string, any>) {
+  const raw = values?.remona_link || values?.linkCode;
+  if (!raw) return undefined;
+  const link = store.findShareLinkByCode(String(raw));
+  if (!link || link.demoId !== flow.id) return undefined;
+  if (shareLinkProblem(link, { exp: values?.exp, sig: values?.sig })) return undefined;
+  return link;
+}
+
 app.get('/api/d/:key', async (req, reply) => {
   const flow = store.findFlow((req.params as any).key);
   if (!flow || flow.status === 'archived') return reply.code(404).send({ error: 'demo not found' });
   const q = (req.query || {}) as any;
-  const personalization = cleanPersonalization({
+  const stored = linkPersonalizationFor(flow, q);
+  const fromQuery = cleanPersonalization({
     uid: q.uid,
     name: q.name,
     email: q.email,
@@ -6593,7 +8343,10 @@ app.get('/api/d/:key', async (req, reply) => {
     plan: q.plan || q.p_plan || q.pricing,
     goal: q.goal || q.brief || q.p_goal,
   });
-  return { flow: publicFlow(flow, undefined, personalization) };
+  const personalization = cleanPersonalization({ ...(stored || {}), ...(fromQuery || {}) });
+  const link = publicRequestLink(flow, q);
+  const language = supportedLanguage(q.lang || q.language) || link?.language;
+  return { flow: publicFlow(localizedFlow(flow, language), undefined, personalization) };
 });
 
 app.post('/api/d/:key/sessions', async (req, reply) => {
@@ -6617,12 +8370,18 @@ app.post('/api/d/:key/sessions', async (req, reply) => {
     if (problem) return reply.code(problem.status).send({ error: problem.error });
   }
   const linkCode = linkRecord && linkRecord.demoId === flow.id ? linkRecord.code : undefined;
-  const personalization = personalizationFromParts(body.visitor, source, body.personalization || body);
+  const requestedPersonalization = personalizationFromParts(body.visitor, source, body.personalization || body);
+  const personalization = linkRecord && linkRecord.demoId === flow.id
+    ? cleanPersonalization({ ...(linkRecord.personalization || {}), ...(requestedPersonalization || {}) })
+    : requestedPersonalization;
+  const requestedLanguage =
+    supportedLanguage(body.language) || source.lang || supportedLanguage(source.language) || linkRecord?.language || flow.language;
+  const effectiveFlow = localizedFlow(flow, requestedLanguage);
   const session = store.createSession(flow.id, {
     visitor: body.visitor,
     source,
     page: body.page,
-    language: body.language || flow.language,
+    language: effectiveFlow.language || flow.language,
     team: Boolean(body.team),
     variant: body.variant,
     linkCode,
@@ -6630,7 +8389,7 @@ app.post('/api/d/:key/sessions', async (req, reply) => {
   });
   return reply.code(201).send({
     session: { id: session.id, flowId: session.flowId, variant: session.variant, createdAt: session.createdAt },
-    flow: publicFlow(flow, session.variant, personalization),
+    flow: publicFlow(effectiveFlow, session.variant, personalization),
     wsUrl: `/ws?session=${session.id}`,
     demoUrl: `/d/${flow.slug || flow.token}`,
   });
@@ -6654,6 +8413,7 @@ app.get('/l/:code', async (req, reply) => {
   const target = new URL(`${baseFor(req)}/d/${encodeURIComponent(flow.slug || flow.token)}`);
   target.searchParams.set('utm_source', link.name);
   target.searchParams.set('remona_link', link.code);
+  if (link.language) target.searchParams.set('lang', link.language);
   for (const [k, v] of Object.entries(query)) {
     if (typeof v === 'string' && !target.searchParams.has(k)) target.searchParams.set(k, v);
   }
@@ -6743,6 +8503,156 @@ app.post('/api/ops/queue/email/:id/:kind/retry', async (req, reply) => {
 app.post('/api/ops/queue/crm/:id/retry', async (req, reply) => {
   if (!requireStaff(req, reply)) return;
   return retryQueueCrmAction(req, reply);
+});
+
+/* ------------------------------ help center docs ------------------------------ */
+
+function helpDocPayload(req: any, doc: import('./types.js').HelpDoc) {
+  const base = baseFor(req);
+  return {
+    ...doc,
+    typeLabel: helpDocKindLabel(doc.kind),
+    publicUrl: `${base}/help/${encodeURIComponent(doc.slug)}`,
+    embedUrl: `${base}/help/${encodeURIComponent(doc.slug)}?embed=1`,
+    embedSnippet: helpDocEmbedSnippet(base, doc.slug, doc.title),
+  };
+}
+
+function helpDocsPayload(req: any, flow: Flow) {
+  return {
+    demo: flow.slug || flow.token || flow.id,
+    flowId: flow.id,
+    docs: store.listHelpDocs(flow.id, teamIdFor(req)).map((doc) => helpDocPayload(req, doc)),
+  };
+}
+
+function generateHelpDocForFlow(req: any, flow: Flow, body: any) {
+  const kind = normalizeHelpDocKind(body?.kind);
+  const useTranscripts = body?.useTranscripts !== false;
+  const sessions = useTranscripts
+    ? store
+        .allSessions(teamIdFor(req))
+        .filter((session) => session.flowId === flow.id && !session.team)
+        .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+        .slice(0, 200)
+    : [];
+  const generated = generateHelpDocContent(flow, {
+    kind,
+    ...(typeof body?.title === 'string' && body.title.trim() ? { title: body.title.trim().slice(0, 200) } : {}),
+    useTranscripts,
+    sessions,
+  });
+  const publish = body?.publish === true;
+  const doc = store.createHelpDoc({
+    flowId: flow.id,
+    teamId: flow.teamId,
+    title: generated.title,
+    kind: generated.kind,
+    summary: generated.summary,
+    sections: generated.sections,
+    steps: generated.steps,
+    faq: generated.faq,
+    ...(generated.language ? { language: generated.language } : {}),
+    status: publish ? 'published' : 'draft',
+    ...(publish ? { publishedAt: new Date().toISOString() } : {}),
+    generatedFrom: generated.generatedFrom,
+  });
+  return doc;
+}
+
+app.get('/api/flows/:id/help-docs', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  return helpDocsPayload(req, flow);
+});
+
+app.post('/api/flows/:id/help-docs/generate', async (req, reply) => {
+  const flow = teamFlow(req, String((req.params as any).id));
+  if (!flow) return reply.code(404).send({ error: 'flow not found' });
+  const doc = generateHelpDocForFlow(req, flow, (req.body || {}) as any);
+  audit(req, 'help_doc.generated', `${flow.name}: ${doc.title} (${doc.kind}, ${doc.faq.length} FAQ)`);
+  return reply.code(201).send({ doc: helpDocPayload(req, doc), docs: helpDocsPayload(req, flow).docs });
+});
+
+app.get('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  return { doc: helpDocPayload(req, doc) };
+});
+
+app.patch('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const body = (req.body || {}) as any;
+  const patch: Record<string, any> = {};
+  if (body.title !== undefined) {
+    const title = String(body.title || '').trim().slice(0, 200);
+    if (!title) return bad(reply, 'title is required');
+    patch.title = title;
+  }
+  if (body.kind !== undefined) patch.kind = normalizeHelpDocKind(body.kind);
+  if (body.summary !== undefined) patch.summary = String(body.summary || '').slice(0, 1200);
+  if (body.sections !== undefined) {
+    if (!Array.isArray(body.sections)) return bad(reply, 'sections must be a list');
+    patch.sections = body.sections;
+  }
+  if (body.steps !== undefined) {
+    if (!Array.isArray(body.steps)) return bad(reply, 'steps must be a list');
+    patch.steps = body.steps;
+  }
+  if (body.faq !== undefined) {
+    if (!Array.isArray(body.faq)) return bad(reply, 'faq must be a list');
+    patch.faq = body.faq;
+  }
+  if (body.language !== undefined) patch.language = String(body.language || '').slice(0, 20);
+  const updated = store.updateHelpDoc(doc.id, patch, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.updated', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.delete('/api/help-docs/:id', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const ok = store.deleteHelpDoc(doc.id, teamIdFor(req));
+  if (ok) audit(req, 'help_doc.deleted', doc.title);
+  return ok ? { ok: true } : reply.code(404).send({ error: 'help doc not found' });
+});
+
+app.post('/api/help-docs/:id/publish', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(
+    doc.id,
+    { status: 'published', publishedAt: doc.publishedAt || new Date().toISOString() },
+    teamIdFor(req)
+  );
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.published', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.post('/api/help-docs/:id/unpublish', async (req, reply) => {
+  const doc = store.getHelpDoc(String((req.params as any).id || ''), teamIdFor(req));
+  if (!doc) return reply.code(404).send({ error: 'help doc not found' });
+  const updated = store.updateHelpDoc(doc.id, { status: 'draft' }, teamIdFor(req));
+  if (!updated) return reply.code(404).send({ error: 'help doc not found' });
+  audit(req, 'help_doc.unpublished', updated.title);
+  return { doc: helpDocPayload(req, updated) };
+});
+
+app.get('/api/public/help/:slug', async (req, reply) => {
+  const doc = store.getHelpDocBySlug(String((req.params as any).slug || ''));
+  if (!doc || doc.status !== 'published') return reply.code(404).send({ error: 'help doc not found' });
+  const viewed = store.incrementHelpDocViews(doc.id) || doc;
+  const flow = store.getFlow(doc.flowId);
+  return {
+    doc: publicHelpDoc(viewed),
+    demo:
+      flow && flow.status === 'active'
+        ? { slug: flow.slug || flow.token, name: flow.name, product: flow.product || flow.name, url: `/d/${encodeURIComponent(flow.slug || flow.token)}` }
+        : null,
+  };
 });
 
 /* ------------------------------ API v1 ------------------------------ */
@@ -6903,6 +8813,13 @@ async function sendMediaFile(
   if (cacheControl) res.header('Cache-Control', cacheControl);
   return res.send(fs.readFileSync(localPath));
 }
+
+app.get('/captions/:name', async (req, reply) => {
+  const name = String((req.params as any).name || '');
+  if (!/^[a-zA-Z0-9_.-]+\.srt$/.test(name)) return reply.code(404).send({ error: 'not found' });
+  const file = path.join(config.dataDir, 'captions', path.basename(name));
+  return sendMediaFile(reply, file, `captions/${path.basename(name)}`, 'text/plain; charset=utf-8', 'public, max-age=3600');
+});
 
 app.post('/api/v1/images', async (req, reply) => {
   if (!authorized(req, reply, 'write')) return;
@@ -7223,6 +9140,86 @@ app.post('/api/v1/demos/:demo/links', async (req, reply) => {
 
 /* ------------------------------ MCP ------------------------------ */
 
+const MCP_UI_MIME = 'text/html;profile=mcp-app';
+const MCP_UI_RESOURCE_URI = 'ui://remona/demo-app';
+
+const MCP_AGENT_TOOLS = [
+  {
+    name: 'start_demo_conversation',
+    description:
+      'Start a text-only demo conversation from an AI assistant. Returns a conversation id, the opening line, script overview, suggested replies, demo URL and embed snippet. Then use send_demo_message with the conversation id.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        demo: { type: 'string' },
+        visitor: {
+          type: 'object',
+          properties: { id: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' }, company: { type: 'string' } },
+          additionalProperties: true,
+        },
+        source: { type: 'object', additionalProperties: { type: 'string' } },
+        page: { type: 'string' },
+        language: { type: 'string' },
+        branch: { type: 'string' },
+        team: { type: 'boolean' },
+        name: { type: 'string' },
+        email: { type: 'string' },
+        company: { type: 'string' },
+        plan: { type: 'string' },
+        goal: { type: 'string' },
+      },
+      required: ['demo'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'send_demo_message',
+    description:
+      "Send the visitor's next message in an MCP demo conversation and get Remona's reply, action, screen, progress and updated transcript. Optionally identify the lead with email/name/company.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        conversation: { type: 'string' },
+        message: { type: 'string' },
+        visitor: {
+          type: 'object',
+          properties: { id: { type: 'string' }, email: { type: 'string' }, name: { type: 'string' }, company: { type: 'string' } },
+          additionalProperties: true,
+        },
+        email: { type: 'string' },
+        name: { type: 'string' },
+        company: { type: 'string' },
+        note: { type: 'string' },
+      },
+      required: ['conversation', 'message'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'get_demo_conversation',
+    description: 'Read the state, transcript, progress, current screen and embed URL of an MCP demo conversation.',
+    inputSchema: { type: 'object', properties: { conversation: { type: 'string' } }, required: ['conversation'], additionalProperties: false },
+  },
+  {
+    name: 'end_demo_conversation',
+    description:
+      'Finish an MCP demo conversation, save its summary, recap and follow-up, and return the final transcript. Accepts an optional rating from 1 to 5.',
+    inputSchema: {
+      type: 'object',
+      properties: { conversation: { type: 'string' }, rating: { type: 'number' }, completed: { type: 'boolean' } },
+      required: ['conversation'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'embed_demo',
+    description:
+      'Get the hosted demo URL, script and iframe embed snippets, Share Kit channels and the MCP App resource for embedding this demo as an interactive app.',
+    inputSchema: { type: 'object', properties: { demo: { type: 'string' } }, required: ['demo'], additionalProperties: false },
+    _meta: { ui: { resourceUri: MCP_UI_RESOURCE_URI } },
+  },
+];
+
 const MCP_TOOLS = [
   { name: 'whoami', description: 'Who the API key belongs to and the account limits.', inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
   {
@@ -7444,6 +9441,7 @@ const MCP_TOOLS = [
     description: 'Fork a demo into a new paused draft copy in this workspace.',
     inputSchema: { type: 'object', properties: { demo: { type: 'string' } }, required: ['demo'], additionalProperties: false },
   },
+  ...MCP_AGENT_TOOLS,
 ];
 
 const MCP_DASHBOARD_TOOLS = [
@@ -7621,11 +9619,160 @@ const MCP_DASHBOARD_TOOLS = [
     description: 'Fork a demo into a new paused draft copy in this workspace.',
     inputSchema: { type: 'object', properties: { demo: { type: 'string' } }, required: ['demo'], additionalProperties: false },
   },
+  ...MCP_AGENT_TOOLS,
 ];
 
-app.get('/.well-known/mcp-tools.json', async () => ({
+function mcpUiResourceMeta(origin: string) {
+  return {
+    csp: {
+      connectDomains: [origin],
+      resourceDomains: [origin],
+      frameDomains: [origin],
+    },
+    prefersBorder: true,
+  };
+}
+
+function mcpResources(origin = baseFor()) {
+  return [
+    {
+      uri: MCP_UI_RESOURCE_URI,
+      name: 'remona_demo_app',
+      description: 'Interactive Remona demo app: hosts a live demo page inside an MCP Apps iframe.',
+      mimeType: MCP_UI_MIME,
+      _meta: { ui: mcpUiResourceMeta(origin) },
+    },
+  ];
+}
+
+function mcpUiHtml(origin: string): string {
+  const safeOrigin = JSON.stringify(origin);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Remona demo app</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0b0b12; color: #f5f5ff; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+  #shell { display: flex; flex-direction: column; height: 100%; }
+  #status { padding: 12px 16px; font-size: 13px; color: #c7c7d9; border-bottom: 1px solid rgba(255,255,255,.08); }
+  #frame { flex: 1; width: 100%; border: 0; background: #fff; display: none; }
+  #status.hidden { display: none; }
+</style>
+</head>
+<body>
+<div id="shell">
+  <div id="status">Loading the Remona demo…</div>
+  <iframe id="frame" title="Remona demo" allow="microphone; camera; clipboard-write"></iframe>
+</div>
+<script>
+(function () {
+  var origin = ${safeOrigin};
+  var frame = document.getElementById('frame');
+  var status = document.getElementById('status');
+  function showDemo(url) {
+    if (!url || typeof url !== 'string') return;
+    try { url = new URL(url, origin).toString(); } catch (e) { return; }
+    if (url.indexOf(origin) !== 0) return;
+    if (frame.src === url) return;
+    frame.src = url;
+    frame.style.display = 'block';
+    status.className = 'hidden';
+  }
+  function resultUrl(params) {
+    if (!params || typeof params !== 'object') return '';
+    var sc = params.structuredContent;
+    if (sc && typeof sc === 'object') {
+      if (typeof sc.demo_url === 'string') return sc.demo_url;
+      if (typeof sc.url === 'string') return sc.url;
+      if (sc.embed && typeof sc.embed === 'object' && typeof sc.embed.url === 'string') return sc.embed.url;
+    }
+    var content = params.content;
+    if (Array.isArray(content)) {
+      for (var i = 0; i < content.length; i++) {
+        var item = content[i];
+        if (item && item.type === 'text' && typeof item.text === 'string') {
+          try {
+            var parsed = JSON.parse(item.text);
+            if (parsed && (typeof parsed.demo_url === 'string' || typeof parsed.url === 'string')) {
+              return parsed.demo_url || parsed.url;
+            }
+          } catch (e) { /* not JSON */ }
+        }
+      }
+    }
+    return '';
+  }
+  window.addEventListener('message', function (event) {
+    var msg = event.data;
+    if (!msg || typeof msg !== 'object') return;
+    if (msg.method === 'ui/notifications/tool-result') showDemo(resultUrl(msg.params));
+    if (msg.method === 'ui/notifications/tool-input') {
+      var args = msg.params && msg.params.arguments;
+      if (args && typeof args.demo_url === 'string') showDemo(args.demo_url);
+    }
+    if (msg.method === 'ui/initialize' && msg.id !== undefined) {
+      try {
+        window.parent.postMessage({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: {
+            protocolVersion: '2025-06-18',
+            hostCapabilities: { serverTools: {}, serverResources: {}, openLinks: {}, logging: {} },
+            hostContext: { theme: 'dark', displayMode: 'inline' }
+          }
+        }, '*');
+      } catch (e) { /* ignore */ }
+    }
+  });
+  try {
+    window.parent.postMessage({
+      jsonrpc: '2.0',
+      id: 'remona-init',
+      method: 'ui/initialize',
+      params: {
+        appInfo: { name: 'Remona demo app', version: '0.1.0' },
+        appCapabilities: { availableDisplayModes: ['inline', 'fullscreen'] }
+      }
+    }, '*');
+    window.parent.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/initialized' }, '*');
+  } catch (e) { /* not running inside a host */ }
+})();
+</script>
+</body>
+</html>`;
+}
+
+function mcpReadResource(uri: string, origin = baseFor()) {
+  if (uri !== MCP_UI_RESOURCE_URI) throw new Error('Unknown resource URI. Use resources/list to see available resources.');
+  return {
+    contents: [
+      {
+        uri,
+        mimeType: MCP_UI_MIME,
+        text: mcpUiHtml(origin),
+        _meta: { ui: mcpUiResourceMeta(origin) },
+      },
+    ],
+  };
+}
+
+function mcpServerCapabilities() {
+  return {
+    tools: {},
+    resources: {},
+    extensions: {
+      'io.modelcontextprotocol/ui': { mimeTypes: [MCP_UI_MIME] },
+    },
+  };
+}
+
+app.get('/.well-known/mcp-tools.json', async (req) => ({
   tools: [...MCP_TOOLS, ...MCP_DASHBOARD_TOOLS.filter((t) => !MCP_TOOLS.some((x) => x.name === t.name))],
   dashboard_tools: MCP_DASHBOARD_TOOLS,
+  resources: mcpResources(baseFor(req)),
+  ui: { extension: 'io.modelcontextprotocol/ui', mimeType: MCP_UI_MIME, resource: MCP_UI_RESOURCE_URI },
 }));
 
 async function mcpCallTool(name: string, args: any, teamId?: string): Promise<any> {
@@ -7814,6 +9961,82 @@ async function mcpCallTool(name: string, args: any, teamId?: string): Promise<an
       const forked = forkFlowForReq(originReq, flow, teamId);
       return { demo: flowFull(originReq, forked, false) };
     }
+    case 'start_demo_conversation': {
+      const flow = store.findFlow(String(args.demo || ''), teamId);
+      if (!flow) throw new Error('No demo with that id in your account.');
+      if (flow.status !== 'active') throw new Error('This demo is not active.');
+      const started = startMcpConversation(flow, args);
+      const demoUrl = linkFor(originReq, started.flow);
+      const view = conversationView(started.session.id, teamId, { demoUrl });
+      return {
+        ...view,
+        branch: started.branch?.id || null,
+        share_url: demoUrl,
+        embed: embedFor(originReq, started.flow),
+        next: 'Call send_demo_message with this conversation id and the visitor message. Use end_demo_conversation when finished.',
+      };
+    }
+    case 'send_demo_message': {
+      const out = await sendMcpMessage(String(args.conversation || ''), teamId, {
+        message: String(args.message || ''),
+        ...(args.visitor ? { visitor: args.visitor } : {}),
+        ...(args.email !== undefined ? { email: String(args.email) } : {}),
+        ...(args.name !== undefined ? { name: String(args.name) } : {}),
+        ...(args.company !== undefined ? { company: String(args.company) } : {}),
+        ...(args.note !== undefined ? { note: String(args.note) } : {}),
+      });
+      const demoUrl = linkFor(originReq, out.flow);
+      return conversationView(out.session.id, teamId, {
+        reply: out.result.reply,
+        usedLlm: out.result.usedLlm,
+        ...(out.result.action ? { action: out.result.action } : {}),
+        demoUrl,
+      });
+    }
+    case 'get_demo_conversation': {
+      const id = String(args.conversation || '');
+      const session = store.getSession(id, teamId);
+      if (!session) throw new Error('No conversation with that id in your account.');
+      const flow = store.getFlow(session.flowId, teamId);
+      if (!flow) throw new Error('No demo with that id in your account.');
+      return conversationView(id, teamId, { demoUrl: linkFor(originReq, mcpFlowForSession(flow, session)) });
+    }
+    case 'end_demo_conversation': {
+      const out = endMcpConversation(String(args.conversation || ''), teamId, {
+        ...(args.rating !== undefined ? { rating: Number(args.rating) } : {}),
+        ...(args.completed !== undefined ? { completed: Boolean(args.completed) } : {}),
+      });
+      maybeEvaluateAbWinner(out.flow.id, out.flow.teamId);
+      const demoUrl = linkFor(originReq, out.flow);
+      const view = conversationView(out.session.id, teamId, { demoUrl });
+      return {
+        ...view,
+        summary: out.session.summary || null,
+        recap: out.session.recap || null,
+        followUp: out.session.followUp || null,
+        recording: out.session.recording || null,
+      };
+    }
+    case 'embed_demo': {
+      const flow = store.findFlow(String(args.demo || ''), teamId);
+      if (!flow) throw new Error('No demo with that id in your account.');
+      const demoUrl = linkFor(originReq, flow);
+      const kit = shareKitFor(originReq, flow);
+      const title = String(flow.name || 'Remona demo').replace(/"/g, '&quot;');
+      const base = baseFor(originReq);
+      return {
+        demo: kit.flow,
+        demo_url: demoUrl,
+        embed: {
+          script: kit.channels.website,
+          inline: kit.channels.inline,
+          iframe: `<iframe src="${demoUrl}" title="${title}" style="width:100%;height:720px;border:0;border-radius:16px" allow="microphone; camera; clipboard-write"></iframe>`,
+          sdk: `${base}/sdk/remona.js`,
+        },
+        channels: kit.channels,
+        mcp_app: { uri: MCP_UI_RESOURCE_URI, mimeType: MCP_UI_MIME },
+      };
+    }
     default:
       throw new Error(`Unknown tool: ${name}`);
   }
@@ -7927,7 +10150,7 @@ app.post('/mcp/dashboard', async (req, reply) => {
       id,
       result: {
         protocolVersion: body.params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: mcpServerCapabilities(),
         serverInfo: { name: 'remona-dashboard', version: '0.1.0' },
       },
     };
@@ -7935,10 +10158,18 @@ app.post('/mcp/dashboard', async (req, reply) => {
   if (method === 'notifications/initialized' || method === 'notifications/cancelled') return reply.code(202).send();
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
   if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_DASHBOARD_TOOLS } };
+  if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: mcpResources() } };
+  if (method === 'resources/read') {
+    try {
+      return { jsonrpc: '2.0', id, result: mcpReadResource(String(body.params?.uri || '')) };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: (err as Error).message } };
+    }
+  }
   if (method === 'tools/call') {
     const toolName = String(body.params?.name || '');
     const args = body.params?.arguments || {};
-    const writeTools = new Set(['create_link', 'request_change', 'request_demo', 'add_person', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector']);
+    const writeTools = new Set(['create_link', 'request_change', 'request_demo', 'add_person', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector', 'start_demo_conversation', 'send_demo_message', 'end_demo_conversation']);
     if (writeTools.has(toolName) && (req as any).apiScope === 'read') {
       return {
         jsonrpc: '2.0',
@@ -7967,7 +10198,7 @@ app.post('/mcp', async (req, reply) => {
       id,
       result: {
         protocolVersion: body.params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} },
+        capabilities: mcpServerCapabilities(),
         serverInfo: { name: 'remona', version: '0.1.0' },
       },
     };
@@ -7977,10 +10208,18 @@ app.post('/mcp', async (req, reply) => {
   }
   if (method === 'ping') return { jsonrpc: '2.0', id, result: {} };
   if (method === 'tools/list') return { jsonrpc: '2.0', id, result: { tools: MCP_TOOLS } };
+  if (method === 'resources/list') return { jsonrpc: '2.0', id, result: { resources: mcpResources() } };
+  if (method === 'resources/read') {
+    try {
+      return { jsonrpc: '2.0', id, result: mcpReadResource(String(body.params?.uri || '')) };
+    } catch (err) {
+      return { jsonrpc: '2.0', id, error: { code: -32602, message: (err as Error).message } };
+    }
+  }
   if (method === 'tools/call') {
     const toolName = body.params?.name;
     const args = body.params?.arguments || {};
-    const writeTools = new Set(['create_demo', 'update_demo', 'add_knowledge', 'add_image', 'update_finding', 'create_link', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector']);
+    const writeTools = new Set(['create_demo', 'update_demo', 'add_knowledge', 'add_image', 'update_finding', 'create_link', 'generate_demo', 'create_deal', 'update_deal', 'fork_demo', 'sync_knowledge_connector', 'start_demo_conversation', 'send_demo_message', 'end_demo_conversation']);
     if (writeTools.has(String(toolName)) && (req as any).apiScope === 'read') {
       return {
         jsonrpc: '2.0',
@@ -8148,8 +10387,9 @@ app.get('/ws', { websocket: true }, async (socket: any, req: any) => {
 
   let closedByClient = false;
   let maxTimer: NodeJS.Timeout | null = null;
-  let effectiveFlow = personalizeFlow(variantFlow(flow, session.variant), session.personalization);
-  send({ type: 'state', status: 'starting', flow: publicFlow(flow, session.variant, session.personalization) });
+  const localized = localizedFlow(variantFlow(flow, session.variant), session.language);
+  let effectiveFlow = personalizeFlow(localized, session.personalization);
+  send({ type: 'state', status: 'starting', flow: publicFlow(localized, undefined, session.personalization) });
 
   let leaseReleased = false;
   const releaseLease = async () => {
@@ -8790,6 +11030,11 @@ const reportTimer = setInterval(() => {
   void runDueReports().catch((err) => app.log.error({ err }, 'scheduled report scheduler failed'));
 }, config.reportIntervalMs);
 if (typeof reportTimer.unref === 'function') reportTimer.unref();
+
+const selfHealTimer = setInterval(() => {
+  void runScheduledSelfHeal().catch((err) => app.log.error({ err }, 'self-heal scheduler failed'));
+}, config.selfHealIntervalMs);
+if (typeof selfHealTimer.unref === 'function') selfHealTimer.unref();
 {
   const retentionTimer = setInterval(() => {
     try {

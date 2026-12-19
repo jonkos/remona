@@ -8,14 +8,15 @@ export function slackConfigured(): boolean {
 /** Post a Block Kit message to a Slack incoming webhook. */
 export async function postSlack(
   text: string,
-  blocks?: Array<Record<string, unknown>>
+  blocks?: Array<Record<string, unknown>>,
+  webhookUrl: string = config.slackWebhookUrl
 ): Promise<CrmDelivery> {
   const at = new Date().toISOString();
-  if (!config.slackWebhookUrl) {
+  if (!webhookUrl) {
     return { provider: 'slack', ok: false, at, detail: 'Slack is not configured (set SLACK_WEBHOOK_URL)' };
   }
   try {
-    const res = await fetch(config.slackWebhookUrl, {
+    const res = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ text, ...(blocks ? { blocks } : {}) }),

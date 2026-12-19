@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { config } from './config.js';
@@ -12,8 +12,14 @@ import type {
   ChangeRequest,
   CrmContext,
   CrmDelivery,
+  BrandVoice,
+  CrmLinkMeta,
+  CrmWebhookConfig,
+  DemoPersonalization,
   FlowForkSource,
   FlowMarketplace,
+  HandoffBrief,
+  HandoffSettings,
   GoldenQuestion,
   CustomDomain,
   EmailDraft,
@@ -22,6 +28,7 @@ import type {
   Flow,
   PasswordResetToken,
   FlowStep,
+  McpAgentState,
   OAuthClient,
   OAuthCode,
   OAuthToken,
@@ -56,6 +63,13 @@ import type {
   RedactionEntityType,
   SessionRedaction,
   TeamPrivacySettings,
+  TrustAccessEvent,
+  TrustCenterSettings,
+  TrustDocument,
+  HelpDoc,
+  FlowSelfHeal,
+  FlowSnapshot,
+  BuyerPanelRun,
 } from './types.js';
 import { buildRecap, buildFollowUp } from './outreach.js';
 import { planOf } from './plans.js';
@@ -68,6 +82,7 @@ import {
   redactText,
 } from './redaction.js';
 import { invitableRole, normalizeRole } from './roles.js';
+import { normalizePronunciations, normalizeVariants, supportedLanguage } from './voice-studio.js';
 
 type Db = {
   flows: Flow[];
@@ -93,6 +108,12 @@ type Db = {
   marketplaceReviews: MarketplaceReview[];
   marketplaceCollections: MarketplaceCollection[];
   consents: ConsentRecord[];
+  trustCenters: TrustCenterSettings[];
+  trustDocuments: TrustDocument[];
+  trustAccess: TrustAccessEvent[];
+  helpDocs: HelpDoc[];
+  flowSnapshots: FlowSnapshot[];
+  buyerPanelRuns: BuyerPanelRun[];
 };
 
 const dbFile = path.join(config.dataDir, 'db.json');
@@ -145,6 +166,12 @@ const COLLECTION_KEYS: Record<string, string> = {
   marketplaceReviews: 'id',
   marketplaceCollections: 'id',
   consents: 'id',
+  trustCenters: 'teamId',
+  trustDocuments: 'id',
+  trustAccess: 'id',
+  helpDocs: 'id',
+  flowSnapshots: 'id',
+  buyerPanelRuns: 'id',
 };
 
 type MergeContext = { conflicts: number };
@@ -541,6 +568,118 @@ function normalizeMeetingBotActions(raw: any): MeetingBotActions | undefined {
   return Object.keys(out).length ? out : undefined;
 }
 
+function normalizeBrandVoices(raw: any): BrandVoice[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: BrandVoice[] = [];
+  for (const item of raw.slice(0, 50)) {
+    if (!item || typeof item !== 'object') continue;
+    const name = String(item.name || '').trim().slice(0, 80);
+    if (!name) continue;
+    const language = supportedLanguage(item.language) || 'en';
+    const voiceProfileId = String(item.voiceProfileId || '').trim().slice(0, 120);
+    const description = String(item.description || '').trim().slice(0, 400);
+    const tone = String(item.tone || '').trim().slice(0, 160);
+    const sampleText = String(item.sampleText || '').trim().slice(0, 600);
+    out.push({
+      id: String(item.id || randomUUID().slice(0, 8)),
+      teamId: String(item.teamId || DEFAULT_TEAM_ID),
+      name,
+      language,
+      ...(voiceProfileId ? { voiceProfileId } : {}),
+      ...(description ? { description } : {}),
+      ...(tone ? { tone } : {}),
+      ...(sampleText ? { sampleText } : {}),
+      pronunciations: normalizePronunciations(item.pronunciations || []),
+      variants: normalizeVariants(item.variants || []),
+      createdAt: String(item.createdAt || now()),
+      updatedAt: String(item.updatedAt || item.createdAt || now()),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+function validIanaTimezone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value }).format(new Date());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeHandoffSettings(raw: any, existing?: HandoffSettings): HandoffSettings | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return existing;
+  const out: HandoffSettings = { ...(existing || {}) };
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  for (const key of ['bookingUrl', 'meetingUrl', 'slackWebhookUrl', 'teamsWebhookUrl', 'webhookUrl'] as const) {
+    if (raw[key] === undefined) continue;
+    const value = String(raw[key] || '').trim().slice(0, 1000);
+    if (value && /^https?:\/\//i.test(value)) out[key] = value;
+    else delete out[key];
+  }
+  if (raw.timezone !== undefined) {
+    const value = String(raw.timezone || '').trim().slice(0, 80);
+    if (value && validIanaTimezone(value)) out.timezone = value;
+    else delete out.timezone;
+  }
+  if (raw.ownerName !== undefined) {
+    const value = String(raw.ownerName || '').trim().slice(0, 120);
+    if (value) out.ownerName = value;
+    else delete out.ownerName;
+  }
+  if (raw.ownerEmail !== undefined) {
+    const value = String(raw.ownerEmail || '').trim().slice(0, 200);
+    if (value && value.includes('@')) out.ownerEmail = value;
+    else delete out.ownerEmail;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function normalizeCrmWebhook(raw: any, existing?: CrmWebhookConfig): CrmWebhookConfig | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return existing;
+  const out: CrmWebhookConfig = { ...(existing || {}) };
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  if (raw.secretHash !== undefined) {
+    const value = String(raw.secretHash || '').trim().slice(0, 128);
+    if (value) out.secretHash = value;
+    else delete out.secretHash;
+  }
+  if (raw.secretPrefix !== undefined) {
+    const value = String(raw.secretPrefix || '').trim().slice(0, 32);
+    if (value) out.secretPrefix = value;
+    else delete out.secretPrefix;
+  }
+  if (raw.defaultFlowId !== undefined) {
+    const value = String(raw.defaultFlowId || '').trim().slice(0, 120);
+    if (value) out.defaultFlowId = value;
+    else delete out.defaultFlowId;
+  }
+  if (raw.autoVideo !== undefined) out.autoVideo = Boolean(raw.autoVideo);
+  if (raw.defaultTtlHours !== undefined) {
+    if (raw.defaultTtlHours === null || raw.defaultTtlHours === '') delete out.defaultTtlHours;
+    else {
+      const hours = Number(raw.defaultTtlHours);
+      if (Number.isFinite(hours)) out.defaultTtlHours = Math.max(0, Math.min(43800, Math.round(hours)));
+      else delete out.defaultTtlHours;
+    }
+  }
+  if (raw.lastReceivedAt !== undefined) {
+    const value = String(raw.lastReceivedAt || '').trim();
+    if (value) out.lastReceivedAt = value;
+    else delete out.lastReceivedAt;
+  }
+  if (raw.updatedAt !== undefined) {
+    const value = String(raw.updatedAt || '').trim();
+    if (value) out.updatedAt = value;
+    else delete out.updatedAt;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
+function hashCrmSecret(secret: string): string {
+  return createHash('sha256').update(`remona-crm-webhook:${secret}`).digest('hex');
+}
+
 function normalizeTeam(raw: any): Team | null {
   if (!raw || !raw.id) return null;
   const plan = planOf(raw.plan).id;
@@ -549,6 +688,9 @@ function normalizeTeam(raw: any): Team | null {
   const leadRouting = normalizeLeadRouting(raw.leadRouting);
   const customDomains = normalizeCustomDomains(raw.customDomains);
   const reporting = normalizeReporting(raw.reporting);
+  const brandVoices = normalizeBrandVoices(raw.brandVoices);
+  const handoff = normalizeHandoffSettings(raw.handoff);
+  const crmWebhook = normalizeCrmWebhook(raw.crmWebhook);
   const marketplaceAuthor = normalizeMarketplaceAuthor(raw.marketplaceAuthor);
   const privacy = normalizeTeamPrivacy(raw.privacy);
   const metering =
@@ -625,6 +767,9 @@ function normalizeTeam(raw: any): Team | null {
     ...(leadRouting ? { leadRouting } : {}),
     ...(customDomains ? { customDomains } : {}),
     ...(reporting ? { reporting } : {}),
+    ...(brandVoices ? { brandVoices } : {}),
+    ...(handoff ? { handoff } : {}),
+    ...(crmWebhook ? { crmWebhook } : {}),
     ...(marketplaceAuthor ? { marketplaceAuthor } : {}),
     ...(privacy ? { privacy } : {}),
     ...(raw.dataRetentionDays !== undefined && Number.isFinite(Number(raw.dataRetentionDays)) ? { dataRetentionDays: Math.max(0, Math.min(3650, Math.round(Number(raw.dataRetentionDays)))) } : {}),
@@ -1056,6 +1201,110 @@ function normalizeAb(raw: unknown): FlowAb | undefined {
   };
 }
 
+function helpSlugify(value: string): string {
+  return String(value || '')
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 80);
+}
+
+export function normalizeHelpDoc(raw: any): HelpDoc | null {
+  if (!raw || typeof raw !== 'object' || !raw.id || !raw.flowId) return null;
+  const kind = ['article', 'onboarding', 'faq'].includes(raw.kind) ? raw.kind : 'article';
+  const sections = (Array.isArray(raw.sections) ? raw.sections : [])
+    .filter((section: any) => section && (section.heading || section.body))
+    .slice(0, 40)
+    .map((section: any, index: number) => ({
+      id: String(section.id || `section-${index + 1}`),
+      heading: String(section.heading || '').slice(0, 200),
+      body: String(section.body || '').slice(0, 6000),
+      ...(Array.isArray(section.bullets)
+        ? { bullets: section.bullets.map((item: any) => String(item || '').slice(0, 400)).filter(Boolean).slice(0, 20) }
+        : {}),
+    }));
+  const steps = (Array.isArray(raw.steps) ? raw.steps : [])
+    .filter((step: any) => step && (step.title || step.body))
+    .slice(0, 40)
+    .map((step: any, index: number) => ({
+      id: String(step.id || `step-${index + 1}`),
+      title: String(step.title || '').slice(0, 200),
+      body: String(step.body || '').slice(0, 3000),
+      ...(step.screenId ? { screenId: String(step.screenId).slice(0, 80) } : {}),
+      ...(step.image ? { image: String(step.image).slice(0, 1000) } : {}),
+      ...(step.caption ? { caption: String(step.caption).slice(0, 1000) } : {}),
+    }));
+  const faq = (Array.isArray(raw.faq) ? raw.faq : [])
+    .filter((item: any) => item && item.question && item.answer)
+    .slice(0, 100)
+    .map((item: any) => ({
+      question: String(item.question).slice(0, 500),
+      answer: String(item.answer).slice(0, 4000),
+      ...(['golden', 'transcript', 'knowledge', 'starter'].includes(item.source) ? { source: item.source } : {}),
+    }));
+  return {
+    id: String(raw.id),
+    flowId: String(raw.flowId),
+    teamId: String(raw.teamId || DEFAULT_TEAM_ID),
+    slug: helpSlugify(raw.slug || raw.title || 'help-doc') || String(raw.id),
+    title: String(raw.title || 'Help doc').slice(0, 200),
+    kind,
+    summary: String(raw.summary || '').slice(0, 1200),
+    sections,
+    steps,
+    faq,
+    status: raw.status === 'published' ? 'published' : 'draft',
+    ...(raw.language ? { language: String(raw.language).slice(0, 20) } : {}),
+    ...(raw.generatedFrom && typeof raw.generatedFrom === 'object'
+      ? {
+          generatedFrom: {
+            screens: Math.max(0, Number(raw.generatedFrom.screens) || 0),
+            steps: Math.max(0, Number(raw.generatedFrom.steps) || 0),
+            knowledgeChars: Math.max(0, Number(raw.generatedFrom.knowledgeChars) || 0),
+            sessions: Math.max(0, Number(raw.generatedFrom.sessions) || 0),
+            goldenQuestions: Math.max(0, Number(raw.generatedFrom.goldenQuestions) || 0),
+            transcriptQuestions: Math.max(0, Number(raw.generatedFrom.transcriptQuestions) || 0),
+            at: String(raw.generatedFrom.at || now()),
+          },
+        }
+      : {}),
+    viewCount: Math.max(0, Math.round(Number(raw.viewCount) || 0)),
+    createdAt: String(raw.createdAt || now()),
+    updatedAt: String(raw.updatedAt || raw.createdAt || now()),
+    ...(raw.publishedAt ? { publishedAt: String(raw.publishedAt) } : {}),
+  };
+}
+
+function normalizeSelfHeal(raw: any): FlowSelfHeal | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const out: FlowSelfHeal = {};
+  if (raw.enabled !== undefined) out.enabled = Boolean(raw.enabled);
+  if (raw.autoRepair !== undefined) out.autoRepair = Boolean(raw.autoRepair);
+  if (raw.autoRollback !== undefined) out.autoRollback = Boolean(raw.autoRollback);
+  if (raw.webhookUrl !== undefined) {
+    const value = String(raw.webhookUrl || '').trim().slice(0, 500);
+    if (value && /^https?:\/\//i.test(value)) out.webhookUrl = value;
+  }
+  if (raw.slack !== undefined) out.slack = Boolean(raw.slack);
+  if (raw.lastRunAt) out.lastRunAt = String(raw.lastRunAt);
+  if (['healthy', 'degraded', 'healed', 'rolled_back', 'broken'].includes(raw.lastStatus)) {
+    out.lastStatus = raw.lastStatus as FlowSelfHeal['lastStatus'];
+  }
+  if (raw.lastMessage) out.lastMessage = String(raw.lastMessage).slice(0, 600);
+  if (raw.lastAction) out.lastAction = String(raw.lastAction).slice(0, 300);
+  if (raw.lastHealAt) out.lastHealAt = String(raw.lastHealAt);
+  if (raw.lastRollbackAt) out.lastRollbackAt = String(raw.lastRollbackAt);
+  if (raw.lastAlertAt) out.lastAlertAt = String(raw.lastAlertAt);
+  if (raw.lastAlertOk !== undefined) out.lastAlertOk = Boolean(raw.lastAlertOk);
+  if (raw.lastAlertDetail) out.lastAlertDetail = String(raw.lastAlertDetail).slice(0, 400);
+  if (raw.consecutiveFailures !== undefined) {
+    out.consecutiveFailures = Math.max(0, Math.round(Number(raw.consecutiveFailures) || 0));
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 export function normalizeFlow(raw: Partial<Flow> & { id: string; name?: string; targetUrl?: string }): Flow {
   const id = raw.id;
   const name = raw.name || 'Product demo';
@@ -1293,6 +1542,10 @@ function load(): Db {
           ...(v.rvcIndex ? { rvcIndex: String(v.rvcIndex) } : {}),
           ...(v.baseVoice ? { baseVoice: String(v.baseVoice) } : {}),
           ...(v.rvcPitch !== undefined ? { rvcPitch: Number(v.rvcPitch) } : {}),
+          ...(Number.isFinite(Number(v.sampleDurationSeconds)) && Number(v.sampleDurationSeconds) > 0
+            ? { sampleDurationSeconds: Math.round(Number(v.sampleDurationSeconds) * 10) / 10 }
+            : {}),
+          ...(['short', 'ideal', 'long'].includes(String(v.sampleQuality)) ? { sampleQuality: v.sampleQuality } : {}),
           ...(v.description ? { description: String(v.description) } : {}),
           ...(v.consent && typeof v.consent === 'object'
             ? {
@@ -1437,6 +1690,43 @@ function load(): Db {
             ...(collection.updatedAt ? { updatedAt: String(collection.updatedAt) } : {}),
           })) as MarketplaceCollection[]
       : [],
+    helpDocs: Array.isArray(loaded?.helpDocs)
+      ? (loaded!.helpDocs as any[]).map((doc) => normalizeHelpDoc(doc)).filter((doc): doc is HelpDoc => Boolean(doc))
+      : [],
+    flowSnapshots: Array.isArray(loaded?.flowSnapshots)
+      ? (loaded!.flowSnapshots as any[])
+          .filter((snapshot) => snapshot && snapshot.id && snapshot.flowId)
+          .map((snapshot) => ({
+            id: String(snapshot.id),
+            flowId: String(snapshot.flowId),
+            teamId: String(snapshot.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(snapshot.createdAt || now()),
+            reason: String(snapshot.reason || 'healthy snapshot').slice(0, 200),
+            ...(snapshot.healthScore !== undefined ? { healthScore: Number(snapshot.healthScore) || 0 } : {}),
+            ...(snapshot.healthGrade ? { healthGrade: String(snapshot.healthGrade).slice(0, 4) } : {}),
+            data: snapshot.data && typeof snapshot.data === 'object' ? snapshot.data : {},
+          })) as FlowSnapshot[]
+      : [],
+    buyerPanelRuns: Array.isArray(loaded?.buyerPanelRuns)
+      ? (loaded!.buyerPanelRuns as any[])
+          .filter((run) => run && run.id && run.flowId)
+          .map((run) => ({
+            ...run,
+            id: String(run.id),
+            flowId: String(run.flowId),
+            teamId: String(run.teamId || DEFAULT_TEAM_ID),
+            createdAt: String(run.createdAt || now()),
+            mode: run.mode === 'llm' ? 'llm' : 'heuristic',
+            personaIds: Array.isArray(run.personaIds) ? run.personaIds.map((id: any) => String(id)) : [],
+            personas: Array.isArray(run.personas) ? run.personas : [],
+            score: Number(run.score) || 0,
+            answerScore: Number(run.answerScore) || 0,
+            persuasionScore: Number(run.persuasionScore) || 0,
+            gaps: Array.isArray(run.gaps) ? run.gaps : [],
+            suggestedQuestions: Array.isArray(run.suggestedQuestions) ? run.suggestedQuestions : [],
+            summary: String(run.summary || ''),
+          })) as BuyerPanelRun[]
+      : [],
     oauthClients: Array.isArray(loaded?.oauthClients)
       ? (loaded!.oauthClients as any[]).filter((c) => c && c.id).map((c) => ({
           id: String(c.id),
@@ -1501,6 +1791,64 @@ function load(): Db {
             proofHash: String(c.proofHash || ''),
             ...(c.note ? { note: String(c.note).slice(0, 1000) } : {}),
           })) as ConsentRecord[]
+      : [],
+    trustCenters: Array.isArray(loaded?.trustCenters)
+      ? (loaded!.trustCenters as any[])
+          .filter((s) => s && s.teamId)
+          .map((s) => ({
+            teamId: String(s.teamId),
+            enabled: Boolean(s.enabled),
+            slug: String(s.slug || 'trust').toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 60) || 'trust',
+            headline: String(s.headline || 'Trust Center').slice(0, 160),
+            intro: String(s.intro || '').slice(0, 2000),
+            knowledge: String(s.knowledge || '').slice(0, 60_000),
+            ...(s.contactEmail ? { contactEmail: String(s.contactEmail).slice(0, 200) } : {}),
+            updatedAt: String(s.updatedAt || now()),
+            ...(s.updatedBy ? { updatedBy: String(s.updatedBy) } : {}),
+          })) as TrustCenterSettings[]
+      : [],
+    trustDocuments: Array.isArray(loaded?.trustDocuments)
+      ? (loaded!.trustDocuments as any[])
+          .filter((d) => d && d.id && d.teamId)
+          .map((d) => ({
+            id: String(d.id),
+            teamId: String(d.teamId),
+            title: String(d.title || 'Document').slice(0, 200),
+            slug: String(d.slug || d.id).toLowerCase().replace(/[^a-z0-9-]/g, '-').slice(0, 80) || String(d.id),
+            ...(d.description ? { description: String(d.description).slice(0, 1200) } : {}),
+            ...(d.category ? { category: String(d.category).slice(0, 60) } : {}),
+            gate: d.gate === 'nda' ? 'nda' : d.gate === 'email' ? 'email' : 'public',
+            ...(d.content ? { content: String(d.content).slice(0, 200_000) } : {}),
+            ...(d.url ? { url: String(d.url).slice(0, 2000) } : {}),
+            ...(d.ndaText ? { ndaText: String(d.ndaText).slice(0, 20_000) } : {}),
+            createdAt: String(d.createdAt || now()),
+            updatedAt: String(d.updatedAt || d.createdAt || now()),
+          })) as TrustDocument[]
+      : [],
+    trustAccess: Array.isArray(loaded?.trustAccess)
+      ? (loaded!.trustAccess as any[])
+          .filter((e) => e && e.id && e.teamId)
+          .map((e) => ({
+            id: String(e.id),
+            teamId: String(e.teamId),
+            at: String(e.at || now()),
+            kind: ['question', 'document_view', 'document_denied'].includes(e.kind) ? e.kind : 'question',
+            ...(e.email ? { email: String(e.email).toLowerCase().slice(0, 240) } : {}),
+            ...(e.name ? { name: String(e.name).slice(0, 160) } : {}),
+            ...(e.company ? { company: String(e.company).slice(0, 160) } : {}),
+            ...(e.documentId ? { documentId: String(e.documentId) } : {}),
+            ...(e.documentTitle ? { documentTitle: String(e.documentTitle).slice(0, 200) } : {}),
+            ...(e.gate ? { gate: String(e.gate) } : {}),
+            ...(e.question ? { question: String(e.question).slice(0, 1000) } : {}),
+            ...(e.answer ? { answer: String(e.answer).slice(0, 2000) } : {}),
+            ...(e.answered !== undefined ? { answered: Boolean(e.answered) } : {}),
+            ...(e.ndaAccepted !== undefined ? { ndaAccepted: Boolean(e.ndaAccepted) } : {}),
+            ...(e.signerName ? { signerName: String(e.signerName).slice(0, 160) } : {}),
+            ...(e.ip ? { ip: String(e.ip).slice(0, 80) } : {}),
+            ...(e.userAgent ? { userAgent: String(e.userAgent).slice(0, 300) } : {}),
+            ...(e.status ? { status: e.status === 'resolved' ? 'resolved' : 'open' } : {}),
+            ...(e.note ? { note: String(e.note).slice(0, 1000) } : {}),
+          })) as TrustAccessEvent[]
       : [],
   };
   save();
@@ -1833,12 +2181,51 @@ export function setSandboxLease(sessionId: string, lease: import('./types.js').S
 export function requestSessionHandoff(sessionId: string, reason?: string) {
   const s = getSession(sessionId);
   if (!s) return;
+  const at = now();
+  if (s.handoff?.status === 'requested') {
+    if (reason) s.handoff.reason = String(reason).slice(0, 300);
+    save();
+    return s;
+  }
   s.handoff = {
-    requestedAt: now(),
+    requestedAt: at,
     status: 'requested',
     ...(reason ? { reason: String(reason).slice(0, 300) } : {}),
   };
-  s.transcript.push({ role: 'system', text: 'Visitor asked to speak with a person.', at: now() });
+  s.transcript.push({ role: 'system', text: 'Visitor asked to speak with a person.', at });
+  save();
+  return s;
+}
+
+export function setSessionHandoffBrief(sessionId: string, brief: HandoffBrief) {
+  const s = getSession(sessionId);
+  if (!s) return undefined;
+  const current = s.handoff || { requestedAt: now(), status: 'requested' as const };
+  s.handoff = { ...current, brief };
+  save();
+  return s;
+}
+
+export function addSessionHandoffDeliveries(sessionId: string, deliveries: Array<import('./types.js').CrmDelivery>) {
+  const s = getSession(sessionId);
+  if (!s) return undefined;
+  const current = s.handoff || { requestedAt: now(), status: 'requested' as const };
+  if (!deliveries.length) return s;
+  const accepted = deliveries.some((delivery) => delivery.ok);
+  s.handoff = {
+    ...current,
+    deliveries: [...(current.deliveries || []), ...deliveries].slice(-30),
+    ...(accepted ? { notifiedAt: now() } : {}),
+  };
+  save();
+  return s;
+}
+
+export function resolveSessionHandoff(sessionId: string) {
+  const s = getSession(sessionId);
+  if (!s?.handoff) return undefined;
+  if (s.handoff.status === 'resolved') return s;
+  s.handoff = { ...s.handoff, status: 'resolved', resolvedAt: now() };
   save();
   return s;
 }
@@ -1916,6 +2303,21 @@ export function setSessionAnswers(
   if (!s) return undefined;
   s.answers = answers.map((a) => ({ question: String(a.question || ''), answer: String(a.answer || '') }));
   s.ready = Boolean(ready);
+  save();
+  return s;
+}
+
+/** Advance or update the text-only MCP conversation state stored on a session. */
+export function setSessionMcpState(sessionId: string, patch: Partial<McpAgentState>): Session | undefined {
+  const s = getSession(sessionId);
+  if (!s) return undefined;
+  s.mcpAgent = {
+    channel: 'mcp',
+    stepIndex: s.mcpAgent?.stepIndex ?? 0,
+    ...(s.mcpAgent || {}),
+    ...patch,
+    updatedAt: now(),
+  };
   save();
   return s;
 }
@@ -2016,7 +2418,7 @@ export function endSession(sessionId: string) {
   const ended = new Date(s.endedAt).getTime();
   s.durationSeconds = Math.max(0, Math.round((ended - started) / 1000));
   const hasAssistant = s.transcript.some((t) => t.role === 'assistant');
-  s.completed = hasAssistant && s.durationSeconds >= 3;
+  s.completed = (hasAssistant && s.durationSeconds >= 3) || Boolean(s.mcpAgent?.completed);
   const privacy = effectiveTeamPrivacy(s.teamId);
   if (privacy.redactionEnabled) {
     const counts: Record<string, number> = {};
@@ -2364,13 +2766,22 @@ export function createShareLink(
   demoId: string,
   name: string,
   teamId?: string,
-  opts: { expiresAt?: string; signed?: boolean } = {}
+  opts: {
+    expiresAt?: string;
+    signed?: boolean;
+    language?: string;
+    personalization?: DemoPersonalization;
+    crm?: CrmLinkMeta;
+    videoJobId?: string;
+    codeLength?: number;
+  } = {}
 ): ShareLink {
   const d = load();
   const flow = getFlow(demoId);
   const taken = new Set(d.links.map((l) => l.code));
-  let code = randomToken(7);
-  while (taken.has(code)) code = randomToken(7);
+  const length = Math.max(7, Math.min(32, Math.floor(Number(opts.codeLength) || 7)));
+  let code = randomToken(length);
+  while (taken.has(code)) code = randomToken(length);
   const link: ShareLink = {
     id: randomUUID().slice(0, 8),
     teamId: flow?.teamId || teamId || DEFAULT_TEAM_ID,
@@ -2380,6 +2791,10 @@ export function createShareLink(
     clicks: 0,
     ...(opts.signed ? { signed: true } : {}),
     ...(opts.expiresAt ? { expiresAt: opts.expiresAt } : {}),
+    ...(opts.language ? { language: String(opts.language).slice(0, 16) } : {}),
+    ...(opts.personalization ? { personalization: opts.personalization } : {}),
+    ...(opts.crm ? { crm: opts.crm } : {}),
+    ...(opts.videoJobId ? { videoJobId: opts.videoJobId } : {}),
     createdAt: now(),
   };
   d.links.push(link);
@@ -2387,14 +2802,22 @@ export function createShareLink(
   return link;
 }
 
-/** Update link name and/or signed expiry settings. */
+/** Update link name, access settings and/or stored buyer context. */
 export function updateShareLink(
   id: string,
-  patch: { name?: string; expiresAt?: string | null; signed?: boolean },
+  patch: {
+    name?: string;
+    expiresAt?: string | null;
+    signed?: boolean;
+    language?: string | null;
+    personalization?: DemoPersonalization | null;
+    crm?: CrmLinkMeta;
+    videoJobId?: string;
+  },
   teamId?: string
 ): ShareLink | undefined {
   const d = load();
-  const link = d.links.find((l) => l.id === id && !l.removedAt && (!teamId || l.teamId === teamId));
+  const link = d.links.find((l) => l.id === id && !l.removedAt && !l.revokedAt && (!teamId || l.teamId === teamId));
   if (!link) return undefined;
   if (patch.name !== undefined) link.name = String(patch.name || '').trim().slice(0, 120) || link.name;
   if (patch.expiresAt !== undefined) {
@@ -2404,6 +2827,19 @@ export function updateShareLink(
   if (patch.signed !== undefined) {
     if (patch.signed) link.signed = true;
     else delete link.signed;
+  }
+  if (patch.language !== undefined) {
+    if (patch.language) link.language = String(patch.language).slice(0, 16);
+    else delete link.language;
+  }
+  if (patch.personalization !== undefined) {
+    if (patch.personalization) link.personalization = patch.personalization;
+    else delete link.personalization;
+  }
+  if (patch.crm !== undefined) link.crm = patch.crm;
+  if (patch.videoJobId !== undefined) {
+    if (patch.videoJobId) link.videoJobId = patch.videoJobId;
+    else delete link.videoJobId;
   }
   save();
   return link;
@@ -2493,6 +2929,90 @@ export function deleteCustomDomain(teamId: string, id: string): boolean {
 
 export function findShareLinkByCode(code: string): ShareLink | undefined {
   return load().links.find((l) => l.code === code);
+}
+
+/** Find the current non-revoked CRM link for one external lead/deal so repeated events update one link. */
+export function findCrmShareLink(
+  demoId: string,
+  teamId: string,
+  provider: string,
+  externalId: string
+): ShareLink | undefined {
+  return load().links.find(
+    (l) =>
+      l.demoId === demoId &&
+      l.teamId === teamId &&
+      !l.revokedAt &&
+      l.crm?.provider === provider &&
+      l.crm?.externalId === externalId
+  );
+}
+
+/** Immediately revoke a link; its address stops resolving and sessions are rejected. */
+export function revokeShareLink(id: string, teamId?: string): ShareLink | undefined {
+  const d = load();
+  const link = d.links.find((l) => l.id === id && !l.removedAt && (!teamId || l.teamId === teamId));
+  if (!link) return undefined;
+  if (!link.revokedAt) link.revokedAt = now();
+  save();
+  return link;
+}
+
+/** Rotate a workspace's CRM webhook secret. Only the hash and a short prefix are stored. */
+export function rotateCrmWebhookSecret(teamId: string): { team: Team; secret: string; config: CrmWebhookConfig } | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team) return undefined;
+  const secret = `rmcrm_${randomBytes(24).toString('base64url')}`;
+  const existing = team.crmWebhook || {};
+  const config: CrmWebhookConfig = {
+    ...existing,
+    enabled: true,
+    secretHash: hashCrmSecret(secret),
+    secretPrefix: secret.slice(0, 12),
+    updatedAt: now(),
+  };
+  team.crmWebhook = config;
+  save();
+  return { team, secret, config };
+}
+
+/** Resolve the team that owns a presented CRM webhook secret. */
+export function findTeamByCrmSecret(secret: string): Team | undefined {
+  const raw = String(secret || '').trim();
+  if (!raw) return undefined;
+  const wanted = hashCrmSecret(raw);
+  const wantedBuf = Buffer.from(wanted, 'utf8');
+  for (const team of load().teams) {
+    const cfg = team.crmWebhook;
+    if (!cfg?.secretHash) continue;
+    const storedBuf = Buffer.from(cfg.secretHash, 'utf8');
+    if (storedBuf.length === wantedBuf.length && timingSafeEqual(storedBuf, wantedBuf)) return team;
+  }
+  return undefined;
+}
+
+export function updateCrmWebhook(
+  teamId: string,
+  patch: Partial<CrmWebhookConfig>
+): { team: Team; config: CrmWebhookConfig } | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team) return undefined;
+  const config = normalizeCrmWebhook({ ...patch, updatedAt: now() }, team.crmWebhook);
+  if (!config) {
+    delete team.crmWebhook;
+    save();
+    return undefined;
+  }
+  team.crmWebhook = config;
+  save();
+  return { team, config };
+}
+
+export function touchCrmWebhook(teamId: string): void {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team?.crmWebhook) return;
+  team.crmWebhook.lastReceivedAt = now();
+  save();
 }
 
 export function recordShareLinkClick(code: string, visitorKey?: string) {
@@ -2746,6 +3266,8 @@ export function createVoiceProfile(input: {
   rvcIndex?: string;
   baseVoice?: string;
   rvcPitch?: number;
+  sampleDurationSeconds?: number;
+  sampleQuality?: VoiceProfile['sampleQuality'];
   description?: string;
   consent?: VoiceProfile['consent'];
   teamId?: string;
@@ -2765,6 +3287,10 @@ export function createVoiceProfile(input: {
     ...(input.rvcIndex ? { rvcIndex: String(input.rvcIndex) } : {}),
     ...(input.baseVoice ? { baseVoice: String(input.baseVoice).slice(0, 60) } : {}),
     ...(input.rvcPitch !== undefined ? { rvcPitch: Math.max(-24, Math.min(24, Number(input.rvcPitch) || 0)) } : {}),
+    ...(input.sampleDurationSeconds !== undefined && Number.isFinite(Number(input.sampleDurationSeconds)) && Number(input.sampleDurationSeconds) > 0
+      ? { sampleDurationSeconds: Math.round(Number(input.sampleDurationSeconds) * 10) / 10 }
+      : {}),
+    ...(input.sampleQuality ? { sampleQuality: input.sampleQuality } : {}),
     ...(input.description ? { description: String(input.description).slice(0, 400) } : {}),
     ...(input.consent ? { consent: input.consent } : {}),
     createdAt: nowIso,
@@ -2780,7 +3306,7 @@ export function updateVoiceProfile(
   patch: Partial<
     Pick<
       VoiceProfile,
-      'name' | 'engine' | 'language' | 'voice' | 'referenceAudio' | 'referenceText' | 'rvcModel' | 'rvcIndex' | 'baseVoice' | 'rvcPitch' | 'description'
+      'name' | 'engine' | 'language' | 'voice' | 'referenceAudio' | 'referenceText' | 'rvcModel' | 'rvcIndex' | 'baseVoice' | 'rvcPitch' | 'sampleDurationSeconds' | 'sampleQuality' | 'description'
     >
   >,
   teamId?: string
@@ -2796,6 +3322,15 @@ export function updateVoiceProfile(
     }
   }
   if (patch.rvcPitch !== undefined) profile.rvcPitch = Math.max(-24, Math.min(24, Number(patch.rvcPitch) || 0));
+  if (patch.sampleDurationSeconds !== undefined) {
+    const seconds = Number(patch.sampleDurationSeconds);
+    if (Number.isFinite(seconds) && seconds > 0) profile.sampleDurationSeconds = Math.round(seconds * 10) / 10;
+    else delete profile.sampleDurationSeconds;
+  }
+  if (patch.sampleQuality !== undefined) {
+    if (['short', 'ideal', 'long'].includes(String(patch.sampleQuality))) profile.sampleQuality = patch.sampleQuality;
+    else delete profile.sampleQuality;
+  }
   if (patch.engine && ['kokoro', 'piper', 'zipvoice', 'rvc'].includes(patch.engine)) profile.engine = patch.engine;
   profile.updatedAt = now();
   save();
@@ -2826,6 +3361,122 @@ export function deleteVoiceProfile(id: string, teamId?: string): boolean {
   for (const flow of d.flows) {
     if (flow.voiceProfileId === id) delete flow.voiceProfileId;
   }
+  for (const team of d.teams) {
+    for (const voice of team.brandVoices || []) {
+      if (voice.voiceProfileId === id) delete voice.voiceProfileId;
+      if (voice.variants.some((variant) => variant.voiceProfileId === id)) {
+        voice.variants = voice.variants.filter((variant) => variant.voiceProfileId !== id);
+        voice.updatedAt = now();
+      }
+    }
+  }
+  save();
+  return true;
+}
+
+/* ---------------- brand voice presets ---------------- */
+
+export function listBrandVoices(teamId: string): BrandVoice[] {
+  const team = load().teams.find((t) => t.id === teamId);
+  return [...(team?.brandVoices || [])].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export function getBrandVoice(teamId: string, id: string): BrandVoice | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  return (team?.brandVoices || []).find((voice) => voice.id === id);
+}
+
+export function createBrandVoice(
+  teamId: string,
+  input: {
+    name: string;
+    description?: string;
+    language: string;
+    voiceProfileId?: string;
+    tone?: string;
+    sampleText?: string;
+    pronunciations?: unknown;
+    variants?: unknown;
+  }
+): BrandVoice | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team) return undefined;
+  const nowIso = now();
+  const voice: BrandVoice = {
+    id: randomUUID().slice(0, 8),
+    teamId,
+    name: String(input.name || 'Brand voice').trim().slice(0, 80) || 'Brand voice',
+    language: supportedLanguage(input.language) || 'en',
+    ...(input.voiceProfileId ? { voiceProfileId: String(input.voiceProfileId).slice(0, 120) } : {}),
+    ...(input.description ? { description: String(input.description).trim().slice(0, 400) } : {}),
+    ...(input.tone ? { tone: String(input.tone).trim().slice(0, 160) } : {}),
+    ...(input.sampleText ? { sampleText: String(input.sampleText).trim().slice(0, 600) } : {}),
+    pronunciations: normalizePronunciations(input.pronunciations || []),
+    variants: normalizeVariants(input.variants || []),
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  team.brandVoices = [...(team.brandVoices || []), voice].slice(-50);
+  save();
+  return voice;
+}
+
+export function updateBrandVoice(
+  teamId: string,
+  id: string,
+  patch: {
+    name?: string;
+    description?: string;
+    language?: string;
+    voiceProfileId?: string | null;
+    tone?: string;
+    sampleText?: string;
+    pronunciations?: unknown;
+    variants?: unknown;
+  }
+): BrandVoice | undefined {
+  const team = load().teams.find((t) => t.id === teamId);
+  const voice = team?.brandVoices?.find((item) => item.id === id);
+  if (!team || !voice) return undefined;
+  if (patch.name !== undefined) voice.name = String(patch.name || '').trim().slice(0, 80) || voice.name;
+  if (patch.description !== undefined) {
+    const value = String(patch.description || '').trim().slice(0, 400);
+    if (value) voice.description = value;
+    else delete voice.description;
+  }
+  if (patch.language !== undefined) {
+    const language = supportedLanguage(patch.language);
+    if (language) voice.language = language;
+  }
+  if (patch.voiceProfileId !== undefined) {
+    const value = String(patch.voiceProfileId || '').trim().slice(0, 120);
+    if (value) voice.voiceProfileId = value;
+    else delete voice.voiceProfileId;
+  }
+  if (patch.tone !== undefined) {
+    const value = String(patch.tone || '').trim().slice(0, 160);
+    if (value) voice.tone = value;
+    else delete voice.tone;
+  }
+  if (patch.sampleText !== undefined) {
+    const value = String(patch.sampleText || '').trim().slice(0, 600);
+    if (value) voice.sampleText = value;
+    else delete voice.sampleText;
+  }
+  if (patch.pronunciations !== undefined) voice.pronunciations = normalizePronunciations(patch.pronunciations);
+  if (patch.variants !== undefined) voice.variants = normalizeVariants(patch.variants);
+  voice.updatedAt = now();
+  save();
+  return voice;
+}
+
+export function deleteBrandVoice(teamId: string, id: string): boolean {
+  const team = load().teams.find((t) => t.id === teamId);
+  if (!team?.brandVoices) return false;
+  const index = team.brandVoices.findIndex((item) => item.id === id);
+  if (index === -1) return false;
+  team.brandVoices.splice(index, 1);
+  if (!team.brandVoices.length) delete team.brandVoices;
   save();
   return true;
 }
@@ -2967,6 +3618,21 @@ export function updateTeam(id: string, patch: Partial<Team>): Team | undefined {
     const reporting = normalizeReporting(patch.reporting, team.reporting);
     if (reporting) team.reporting = reporting;
     else delete team.reporting;
+  }
+  if (patch.brandVoices !== undefined) {
+    const brandVoices = normalizeBrandVoices(patch.brandVoices);
+    if (brandVoices) team.brandVoices = brandVoices;
+    else delete team.brandVoices;
+  }
+  if (patch.handoff !== undefined) {
+    const handoff = normalizeHandoffSettings(patch.handoff, team.handoff);
+    if (handoff) team.handoff = handoff;
+    else delete team.handoff;
+  }
+  if (patch.crmWebhook !== undefined) {
+    const crmWebhook = normalizeCrmWebhook(patch.crmWebhook, team.crmWebhook);
+    if (crmWebhook) team.crmWebhook = crmWebhook;
+    else delete team.crmWebhook;
   }
   if (patch.marketplaceAuthor !== undefined) {
     const author = normalizeMarketplaceAuthor(patch.marketplaceAuthor, team.marketplaceAuthor);
@@ -3652,6 +4318,211 @@ export function deleteMarketplaceCollection(id: string): boolean {
   return true;
 }
 
+/* ---------------- help center docs ---------------- */
+
+function uniqueHelpSlug(base: string, excludeId?: string): string {
+  const root = helpSlugify(base) || 'help-doc';
+  const existing = new Set(
+    load()
+      .helpDocs.filter((doc) => doc.id !== excludeId)
+      .map((doc) => doc.slug.toLowerCase())
+  );
+  if (!existing.has(root)) return root;
+  for (let i = 2; i < 1000; i += 1) {
+    const candidate = `${root}-${i}`;
+    if (!existing.has(candidate)) return candidate;
+  }
+  return `${root}-${randomToken(5)}`;
+}
+
+export function listHelpDocs(flowId?: string, teamId?: string, limit = 200): HelpDoc[] {
+  return [...load().helpDocs]
+    .filter((doc) => (!flowId || doc.flowId === flowId) && (!teamId || doc.teamId === teamId))
+    .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))
+    .slice(0, Math.max(1, Math.min(500, limit)));
+}
+
+export function getHelpDoc(id: string, teamId?: string): HelpDoc | undefined {
+  const doc = load().helpDocs.find((item) => item.id === id);
+  if (!doc) return undefined;
+  if (teamId && doc.teamId !== teamId) return undefined;
+  return doc;
+}
+
+export function getHelpDocBySlug(slug: string, teamId?: string): HelpDoc | undefined {
+  const key = String(slug || '').toLowerCase();
+  const doc = load().helpDocs.find((item) => item.slug.toLowerCase() === key);
+  if (!doc) return undefined;
+  if (teamId && doc.teamId !== teamId) return undefined;
+  return doc;
+}
+
+export function createHelpDoc(input: Omit<HelpDoc, 'id' | 'slug' | 'viewCount' | 'createdAt' | 'updatedAt'> & { slug?: string }): HelpDoc {
+  const d = load();
+  const doc: HelpDoc = {
+    ...input,
+    id: randomUUID().slice(0, 12),
+    slug: uniqueHelpSlug(input.slug || input.title || 'help-doc'),
+    viewCount: 0,
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  d.helpDocs.push(doc);
+  if (d.helpDocs.length > 2000) d.helpDocs = d.helpDocs.slice(-2000);
+  save();
+  return doc;
+}
+
+export function updateHelpDoc(
+  id: string,
+  patch: Partial<Pick<HelpDoc, 'title' | 'kind' | 'summary' | 'sections' | 'steps' | 'faq' | 'language' | 'status' | 'publishedAt' | 'generatedFrom'>>,
+  teamId?: string
+): HelpDoc | undefined {
+  const doc = getHelpDoc(id, teamId);
+  if (!doc) return undefined;
+  const merged = normalizeHelpDoc({ ...doc, ...patch, updatedAt: now() });
+  if (!merged) return undefined;
+  merged.slug = doc.slug;
+  merged.id = doc.id;
+  merged.flowId = doc.flowId;
+  merged.teamId = doc.teamId;
+  merged.createdAt = doc.createdAt;
+  merged.updatedAt = now();
+  const d = load();
+  const index = d.helpDocs.findIndex((item) => item.id === id);
+  if (index === -1) return undefined;
+  d.helpDocs[index] = merged;
+  save();
+  return merged;
+}
+
+export function deleteHelpDoc(id: string, teamId?: string): boolean {
+  const d = load();
+  const index = d.helpDocs.findIndex((doc) => doc.id === id && (!teamId || doc.teamId === teamId));
+  if (index === -1) return false;
+  d.helpDocs.splice(index, 1);
+  save();
+  return true;
+}
+
+export function incrementHelpDocViews(id: string): HelpDoc | undefined {
+  const doc = getHelpDoc(id);
+  if (!doc) return undefined;
+  doc.viewCount = Math.max(0, Number(doc.viewCount) || 0) + 1;
+  doc.updatedAt = doc.updatedAt;
+  save();
+  return doc;
+}
+
+/* ---------------- self-heal snapshots ---------------- */
+
+const SNAPSHOT_FIELDS = [
+  'name',
+  'product',
+  'goal',
+  'opening',
+  'headline',
+  'targetUrl',
+  'allowedOrigins',
+  'knowledge',
+  'screens',
+  'steps',
+  'branches',
+  'links',
+  'sandbox',
+  'maxMinutes',
+  'maxSessionsPerDay',
+  'language',
+  'goldenQuestions',
+] as const;
+
+function snapshotFlowData(flow: Flow): Partial<Flow> {
+  const data: Partial<Flow> = {};
+  const source = flow as any;
+  for (const field of SNAPSHOT_FIELDS) {
+    if (source[field] !== undefined) (data as any)[field] = JSON.parse(JSON.stringify(source[field]));
+  }
+  return data;
+}
+
+export function captureFlowSnapshot(
+  flow: Flow,
+  reason = 'healthy snapshot',
+  health?: { score?: number; grade?: string }
+): { snapshot: FlowSnapshot; created: boolean } {
+  const d = load();
+  const data = snapshotFlowData(flow);
+  const latest = [...d.flowSnapshots]
+    .filter((snapshot) => snapshot.flowId === flow.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))[0];
+  if (latest && JSON.stringify(latest.data) === JSON.stringify(data)) {
+    return { snapshot: latest, created: false };
+  }
+  const snapshot: FlowSnapshot = {
+    id: randomUUID().slice(0, 12),
+    flowId: flow.id,
+    teamId: flow.teamId,
+    createdAt: now(),
+    reason: String(reason || 'healthy snapshot').slice(0, 200),
+    ...(health?.score !== undefined ? { healthScore: health.score } : {}),
+    ...(health?.grade ? { healthGrade: health.grade } : {}),
+    data,
+  };
+  d.flowSnapshots.push(snapshot);
+  const related = d.flowSnapshots
+    .filter((item) => item.flowId === flow.id)
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const keep = new Set(related.slice(0, 3).map((item) => item.id));
+  d.flowSnapshots = d.flowSnapshots.filter((item) => item.flowId !== flow.id || keep.has(item.id));
+  save();
+  return { snapshot, created: true };
+}
+
+export function listFlowSnapshots(flowId: string, teamId?: string, limit = 10): FlowSnapshot[] {
+  return load()
+    .flowSnapshots.filter((snapshot) => snapshot.flowId === flowId && (!teamId || snapshot.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(20, limit)));
+}
+
+export function getFlowSnapshot(id: string, flowId?: string, teamId?: string): FlowSnapshot | undefined {
+  const snapshot = load().flowSnapshots.find((item) => item.id === id);
+  if (!snapshot) return undefined;
+  if (flowId && snapshot.flowId !== flowId) return undefined;
+  if (teamId && snapshot.teamId !== teamId) return undefined;
+  return snapshot;
+}
+
+export function restoreFlowSnapshot(flowId: string, snapshotId: string, teamId?: string): Flow | undefined {
+  const snapshot = getFlowSnapshot(snapshotId, flowId, teamId);
+  if (!snapshot) return undefined;
+  return updateFlow(flowId, snapshot.data, teamId);
+}
+
+/* ---------------- AI buyer panel runs ---------------- */
+
+export function addBuyerPanelRun(run: BuyerPanelRun): BuyerPanelRun {
+  const d = load();
+  d.buyerPanelRuns.push(run);
+  if (d.buyerPanelRuns.length > 2000) d.buyerPanelRuns = d.buyerPanelRuns.slice(-2000);
+  save();
+  return run;
+}
+
+export function getBuyerPanelRun(id: string, flowId?: string): BuyerPanelRun | undefined {
+  const run = load().buyerPanelRuns.find((item) => item.id === id);
+  if (!run) return undefined;
+  if (flowId && run.flowId !== flowId) return undefined;
+  return run;
+}
+
+export function listBuyerPanelRuns(flowId: string, teamId?: string, limit = 10): BuyerPanelRun[] {
+  return load()
+    .buyerPanelRuns.filter((run) => run.flowId === flowId && (!teamId || run.teamId === teamId))
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .slice(0, Math.max(1, Math.min(50, limit)));
+}
+
 /* ---------------- MCP OAuth 2.0 ---------------- */
 
 export function createOAuthClient(name: string, redirectUris: string[]): OAuthClient {
@@ -3987,5 +4858,258 @@ export function teamUsage(teamId?: string) {
       },
       tokenSources: tokenUsage.bySource,
     },
+  };
+}
+
+/* ---------------- Trust Center ---------------- */
+
+function trustSlugify(value: unknown, fallback = 'trust'): string {
+  const slug = String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return slug || fallback;
+}
+
+function defaultTrustSettings(teamId: string): TrustCenterSettings {
+  const team = load().teams.find((t) => t.id === teamId);
+  const fallback = teamId === DEFAULT_TEAM_ID ? 'remona' : `trust-${teamId.replace(/[^a-z0-9]/gi, '').slice(-8)}`;
+  return {
+    teamId,
+    enabled: false,
+    slug: trustSlugify(team?.portalSlug || fallback, 'trust'),
+    headline: 'Trust Center',
+    intro: 'Answers to common security and compliance questions, with gated documents available on request.',
+    knowledge: '',
+    updatedAt: now(),
+  };
+}
+
+export function getTrustSettings(teamId: string): TrustCenterSettings {
+  const d = load();
+  let settings = d.trustCenters.find((s) => s.teamId === teamId);
+  if (!settings) {
+    settings = defaultTrustSettings(teamId);
+    d.trustCenters.push(settings);
+    save();
+  }
+  return settings;
+}
+
+export function updateTrustSettings(
+  teamId: string,
+  patch: Partial<Pick<TrustCenterSettings, 'enabled' | 'slug' | 'headline' | 'intro' | 'knowledge' | 'contactEmail' | 'updatedBy'>>
+): TrustCenterSettings {
+  const d = load();
+  let settings = d.trustCenters.find((s) => s.teamId === teamId);
+  if (!settings) {
+    settings = defaultTrustSettings(teamId);
+    d.trustCenters.push(settings);
+  }
+  if (patch.enabled !== undefined) settings.enabled = Boolean(patch.enabled);
+  if (patch.slug !== undefined) settings.slug = trustSlugify(patch.slug, settings.slug);
+  if (patch.headline !== undefined) settings.headline = String(patch.headline).trim().slice(0, 160) || 'Trust Center';
+  if (patch.intro !== undefined) settings.intro = String(patch.intro).trim().slice(0, 2000);
+  if (patch.knowledge !== undefined) settings.knowledge = String(patch.knowledge).slice(0, 60_000);
+  if (patch.contactEmail !== undefined) {
+    const email = String(patch.contactEmail || '').trim();
+    if (email) settings.contactEmail = email.slice(0, 200);
+    else delete settings.contactEmail;
+  }
+  if (patch.updatedBy !== undefined) settings.updatedBy = String(patch.updatedBy).slice(0, 120);
+  settings.updatedAt = now();
+  save();
+  return settings;
+}
+
+/** Find the Trust Center settings that own a public slug. */
+export function findTrustSettingsBySlug(slug: string): TrustCenterSettings | undefined {
+  const key = trustSlugify(slug, '');
+  if (!key) return undefined;
+  return load().trustCenters.find((s) => s.slug === key);
+}
+
+export function trustSlugInUse(slug: string, exceptTeamId?: string): boolean {
+  const key = trustSlugify(slug, '');
+  if (!key) return false;
+  return load().trustCenters.some((s) => s.slug === key && s.teamId !== exceptTeamId);
+}
+
+export function listTrustDocuments(teamId: string): TrustDocument[] {
+  return [...load().trustDocuments]
+    .filter((d) => d.teamId === teamId)
+    .sort((a, b) => a.title.localeCompare(b.title));
+}
+
+export function getTrustDocument(teamId: string, id: string): TrustDocument | undefined {
+  return load().trustDocuments.find((d) => d.id === id && d.teamId === teamId);
+}
+
+export function findTrustDocument(teamId: string, key: string): TrustDocument | undefined {
+  const k = String(key || '').trim().toLowerCase();
+  if (!k) return undefined;
+  return load().trustDocuments.find(
+    (d) => d.teamId === teamId && (d.id.toLowerCase() === k || d.slug.toLowerCase() === k)
+  );
+}
+
+export function trustDocumentSlugInUse(teamId: string, slug: string, exceptId?: string): boolean {
+  const key = trustSlugify(slug, '');
+  if (!key) return false;
+  return load().trustDocuments.some((d) => d.teamId === teamId && d.slug === key && d.id !== exceptId);
+}
+
+export function createTrustDocument(input: {
+  teamId: string;
+  title: string;
+  slug?: string;
+  description?: string;
+  category?: string;
+  gate?: TrustDocument['gate'];
+  content?: string;
+  url?: string;
+  ndaText?: string;
+}): TrustDocument {
+  const d = load();
+  const id = randomUUID();
+  const doc: TrustDocument = {
+    id,
+    teamId: input.teamId,
+    title: String(input.title || 'Document').trim().slice(0, 200),
+    slug: trustSlugify(input.slug || input.title, id.slice(0, 8)),
+    ...(input.description ? { description: String(input.description).slice(0, 1200) } : {}),
+    ...(input.category ? { category: String(input.category).slice(0, 60) } : {}),
+    gate: input.gate === 'nda' ? 'nda' : input.gate === 'email' ? 'email' : 'public',
+    ...(input.content ? { content: String(input.content).slice(0, 200_000) } : {}),
+    ...(input.url ? { url: String(input.url).slice(0, 2000) } : {}),
+    ...(input.ndaText ? { ndaText: String(input.ndaText).slice(0, 20_000) } : {}),
+    createdAt: now(),
+    updatedAt: now(),
+  };
+  d.trustDocuments.push(doc);
+  save();
+  return doc;
+}
+
+export function updateTrustDocument(
+  teamId: string,
+  id: string,
+  patch: Partial<Pick<TrustDocument, 'title' | 'slug' | 'description' | 'category' | 'gate' | 'content' | 'url' | 'ndaText'>>
+): TrustDocument | undefined {
+  const d = load();
+  const doc = d.trustDocuments.find((x) => x.id === id && x.teamId === teamId);
+  if (!doc) return undefined;
+  if (patch.title !== undefined) doc.title = String(patch.title || 'Document').trim().slice(0, 200) || 'Document';
+  if (patch.slug !== undefined) doc.slug = trustSlugify(patch.slug, doc.slug);
+  if (patch.description !== undefined) {
+    const description = String(patch.description || '').trim();
+    if (description) doc.description = description.slice(0, 1200);
+    else delete doc.description;
+  }
+  if (patch.category !== undefined) {
+    const category = String(patch.category || '').trim();
+    if (category) doc.category = category.slice(0, 60);
+    else delete doc.category;
+  }
+  if (patch.gate !== undefined) doc.gate = patch.gate === 'nda' ? 'nda' : patch.gate === 'email' ? 'email' : 'public';
+  if (patch.content !== undefined) {
+    const content = String(patch.content || '');
+    if (content) doc.content = content.slice(0, 200_000);
+    else delete doc.content;
+  }
+  if (patch.url !== undefined) {
+    const url = String(patch.url || '').trim();
+    if (url) doc.url = url.slice(0, 2000);
+    else delete doc.url;
+  }
+  if (patch.ndaText !== undefined) {
+    const ndaText = String(patch.ndaText || '');
+    if (ndaText) doc.ndaText = ndaText.slice(0, 20_000);
+    else delete doc.ndaText;
+  }
+  doc.updatedAt = now();
+  save();
+  return doc;
+}
+
+export function deleteTrustDocument(teamId: string, id: string): boolean {
+  const d = load();
+  const i = d.trustDocuments.findIndex((x) => x.id === id && x.teamId === teamId);
+  if (i === -1) return false;
+  d.trustDocuments.splice(i, 1);
+  save();
+  return true;
+}
+
+export function addTrustAccess(input: Omit<TrustAccessEvent, 'id' | 'at' | 'teamId'> & { teamId: string }): TrustAccessEvent {
+  const d = load();
+  const event: TrustAccessEvent = {
+    id: randomUUID(),
+    at: now(),
+    ...input,
+    ...(input.email ? { email: String(input.email).toLowerCase().slice(0, 240) } : {}),
+  };
+  d.trustAccess.push(event);
+  if (d.trustAccess.length > 10_000) d.trustAccess = d.trustAccess.slice(-10_000);
+  save();
+  return event;
+}
+
+export function listTrustAccess(
+  teamId: string,
+  opts: { kind?: string; status?: string; q?: string; limit?: number } = {}
+): TrustAccessEvent[] {
+  const kind = String(opts.kind || '').trim();
+  const status = String(opts.status || '').trim();
+  const q = String(opts.q || '').trim().toLowerCase();
+  const limit = Math.max(1, Math.min(Number(opts.limit) || 200, 2000));
+  return [...load().trustAccess]
+    .filter((e) => e.teamId === teamId)
+    .filter((e) => !kind || e.kind === kind)
+    .filter((e) => !status || e.status === status)
+    .filter((e) => {
+      if (!q) return true;
+      return [e.email, e.name, e.company, e.question, e.documentTitle, e.signerName, e.note]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q);
+    })
+    .sort((a, b) => b.at.localeCompare(a.at))
+    .slice(0, limit);
+}
+
+export function getTrustAccess(teamId: string, id: string): TrustAccessEvent | undefined {
+  return load().trustAccess.find((e) => e.id === id && e.teamId === teamId);
+}
+
+export function updateTrustAccess(
+  teamId: string,
+  id: string,
+  patch: Partial<Pick<TrustAccessEvent, 'status' | 'note'>>
+): TrustAccessEvent | undefined {
+  const d = load();
+  const event = d.trustAccess.find((e) => e.id === id && e.teamId === teamId);
+  if (!event) return undefined;
+  if (patch.status !== undefined) event.status = patch.status === 'resolved' ? 'resolved' : 'open';
+  if (patch.note !== undefined) {
+    const note = String(patch.note || '').trim();
+    if (note) event.note = note.slice(0, 1000);
+    else delete event.note;
+  }
+  save();
+  return event;
+}
+
+export function trustStats(teamId: string): { questions: number; unanswered: number; documentViews: number; denied: number; open: number } {
+  const events = load().trustAccess.filter((e) => e.teamId === teamId);
+  return {
+    questions: events.filter((e) => e.kind === 'question').length,
+    unanswered: events.filter((e) => e.kind === 'question' && e.answered === false).length,
+    documentViews: events.filter((e) => e.kind === 'document_view').length,
+    denied: events.filter((e) => e.kind === 'document_denied').length,
+    open: events.filter((e) => e.kind === 'question' && e.answered === false && e.status !== 'resolved').length,
   };
 }
