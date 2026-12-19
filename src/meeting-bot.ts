@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright-core';
 import { config } from './config.js';
-import type { MeetingBotActionState, MeetingBotActions } from './types.js';
+import type { MeetingBotActionState, MeetingBotActions, MeetingPlatform } from './types.js';
 
 export type MeetingBotActionType = keyof MeetingBotActions;
 
@@ -19,9 +19,43 @@ export type MeetingBotResult = {
 function sleep(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+/** Platform-specific selectors layered on top of the generic meeting selectors. */
+export const MEETING_PLATFORM_ADAPTERS: Record<MeetingPlatform, {
+  nameSelectors: string[];
+  joinLabels: string[];
+  chatSelectors: string[];
+  screenShareSelectors: string[];
+}> = {
+  meet: {
+    nameSelectors: ['input[jsname="YPqjbf"]', 'input[aria-label="Your name"]', 'input[placeholder="Your name"]'],
+    joinLabels: ['join now', 'ask to join'],
+    chatSelectors: ['textarea[aria-label*="Send a message" i]', 'textarea[aria-label*="message" i]'],
+    screenShareSelectors: ['button[aria-label*="Present now" i]', 'button[aria-label*="present" i]'],
+  },
+  zoom: {
+    nameSelectors: ['input[aria-label*="Your Name" i]', 'input[placeholder*="Your Name" i]', 'input[id*="displayName" i]'],
+    joinLabels: ['join', 'join meeting', 'join with computer audio'],
+    chatSelectors: ['textarea[placeholder*="Type message here" i]', 'input[placeholder*="Type message here" i]', '[contenteditable="true"][aria-label*="chat" i]'],
+    screenShareSelectors: ['button[aria-label*="Share" i]', 'button[aria-label*="Share Screen" i]', '[aria-label*="Share Screen" i]'],
+  },
+  teams: {
+    nameSelectors: ['input[data-tid="display-name-input"]', 'input[placeholder*="name" i]', 'input[aria-label*="name" i]'],
+    joinLabels: ['join now', 'join meeting', 'join'],
+    chatSelectors: ['[data-tid="message-pane-input"]', 'div[contenteditable="true"][role="textbox"]', 'textarea[aria-label*="message" i]'],
+    screenShareSelectors: ['button[data-tid="share-screen-button"]', 'button[aria-label*="Share content" i]', 'button[aria-label*="Share" i]'],
+  },
+  custom: {
+    nameSelectors: [],
+    joinLabels: [],
+    chatSelectors: [],
+    screenShareSelectors: [],
+  },
+};
 
-async function fillDisplayName(page: Page, name: string): Promise<boolean> {
+
+async function fillDisplayName(page: Page, name: string, extraSelectors: string[] = []): Promise<boolean> {
   const selectors = [
+    ...extraSelectors,
     'input[aria-label*="name" i]',
     'input[placeholder*="name" i]',
     'input[name="name"]',
@@ -43,8 +77,8 @@ async function fillDisplayName(page: Page, name: string): Promise<boolean> {
   return false;
 }
 
-async function clickJoin(page: Page): Promise<boolean> {
-  const labels = ['join now', 'join meeting', 'ask to join', 'join', 'start meeting'];
+async function clickJoin(page: Page, extraLabels: string[] = []): Promise<boolean> {
+  const labels = [...new Set([...extraLabels, 'join now', 'join meeting', 'ask to join', 'join', 'start meeting'])];
   const buttons = page.locator('button');
   const count = Math.min(await buttons.count().catch(() => 0), 40);
   let fallback: ReturnType<typeof buttons.nth> | null = null;
@@ -108,9 +142,10 @@ const CHAT_INPUT_SELECTORS = [
   'textarea',
 ];
 
-async function postChatMessage(page: Page, text: string): Promise<MeetingBotActionState> {
+async function postChatMessage(page: Page, text: string, extraSelectors: string[] = []): Promise<MeetingBotActionState> {
+  const selectors = [...extraSelectors, ...CHAT_INPUT_SELECTORS];
   try {
-    let input = await firstVisible(page, CHAT_INPUT_SELECTORS);
+    let input = await firstVisible(page, selectors);
     if (!input) {
       const toggle = await firstVisible(page, [
         'button[aria-label*="chat" i]',
@@ -122,7 +157,7 @@ async function postChatMessage(page: Page, text: string): Promise<MeetingBotActi
       if (toggle) {
         await toggle.click({ timeout: 4000 }).catch(() => {});
         await sleep(500);
-        input = await firstVisible(page, CHAT_INPUT_SELECTORS);
+        input = await firstVisible(page, selectors);
       }
     }
     if (!input) {
@@ -154,9 +189,10 @@ async function postChatMessage(page: Page, text: string): Promise<MeetingBotActi
   }
 }
 
-async function startScreenShare(page: Page): Promise<MeetingBotActionState> {
+async function startScreenShare(page: Page, extraSelectors: string[] = []): Promise<MeetingBotActionState> {
   try {
     const trigger = await firstVisible(page, [
+      ...extraSelectors,
       'button[aria-label*="present" i]',
       'button[aria-label*="share screen" i]',
       'button[aria-label*="share" i]',
@@ -194,6 +230,89 @@ async function startScreenShare(page: Page): Promise<MeetingBotActionState> {
   }
 }
 
+const MEETING_AUDIO_CAPTURE_INIT = `(() => {
+  if (window.__remonaMeetingAudioInit) return;
+  window.__remonaMeetingAudioInit = true;
+  const OrigPC = window.RTCPeerConnection;
+  if (!OrigPC) return;
+  let ctx = null;
+  let dest = null;
+  let recorder = null;
+  let started = false;
+  let stopped = false;
+  const connected = new WeakSet();
+  function ensure() {
+    if (ctx) return;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    ctx = new AC();
+    dest = ctx.createMediaStreamDestination();
+  }
+  function pickMime() {
+    const list = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
+    for (const m of list) if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+    return '';
+  }
+  function send(data) {
+    if (!data || !data.size || typeof window.__remonaMeetingChunk !== 'function') return;
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      try {
+        const s = String(reader.result || '');
+        const i = s.indexOf(',');
+        if (i < 0) return;
+        window.__remonaMeetingChunk({
+          base64: s.slice(i + 1),
+          mime: (recorder && recorder.mimeType) || 'audio/webm',
+        }).catch(() => {});
+      } catch (e) {}
+    };
+    reader.readAsDataURL(data);
+  }
+  function startRecorder() {
+    if (started || stopped || !dest) return;
+    const MR = window.MediaRecorder;
+    if (!MR) return;
+    try {
+      const mime = pickMime();
+      recorder = mime ? new MR(dest.stream, { mimeType: mime }) : new MR(dest.stream);
+      recorder.ondataavailable = (e) => send(e.data);
+      recorder.start(2500);
+      started = true;
+    } catch (e) {}
+  }
+  function attach(stream) {
+    if (!stream || connected.has(stream) || !stream.getAudioTracks || !stream.getAudioTracks().length) return;
+    try {
+      ensure();
+      if (!ctx || !dest) return;
+      const src = ctx.createMediaStreamSource(stream);
+      src.connect(dest);
+      connected.add(stream);
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      startRecorder();
+    } catch (e) {}
+  }
+  function wrap(target) {
+    return new Proxy(target, {
+      construct(T, args, newTarget) {
+        const pc = Reflect.construct(T, args, newTarget);
+        pc.addEventListener('track', (ev) => {
+          if (!ev || !ev.track || ev.track.kind !== 'audio') return;
+          const stream = (ev.streams && ev.streams[0]) || new MediaStream([ev.track]);
+          attach(stream);
+        });
+        return pc;
+      },
+    });
+  }
+  try { window.RTCPeerConnection = wrap(OrigPC); } catch (e) {}
+  window.__remonaMeetingStopCapture = () => {
+    stopped = true;
+    try { if (recorder && recorder.state !== 'inactive') recorder.stop(); } catch (e) {}
+  };
+})();`;
+
 /**
  * Join a meeting page as a browser participant with a display name, stay for
  * the configured duration (or until the signal aborts), then leave.
@@ -207,6 +326,7 @@ async function startScreenShare(page: Page): Promise<MeetingBotActionState> {
  */
 export async function runMeetingBot(opts: {
   url: string;
+  platform?: MeetingPlatform;
   displayName: string;
   durationMinutes: number;
   signal: AbortSignal;
@@ -214,6 +334,9 @@ export async function runMeetingBot(opts: {
   chatMessage?: string;
   audioFile?: string;
   shareScreen?: boolean;
+  /** Capture remote meeting audio (WebRTC tracks) as WebM/Opus chunks for transcription. */
+  captureAudio?: boolean;
+  onAudioChunk?: (chunk: Buffer, mime: string) => void;
   onJoined?: (info: { title: string; url: string }) => void;
   onAction?: (type: MeetingBotActionType, state: MeetingBotActionState) => void;
 }): Promise<MeetingBotResult> {
@@ -226,8 +349,8 @@ export async function runMeetingBot(opts: {
       '--use-fake-ui-for-media-stream',
       '--use-fake-device-for-media-stream',
       '--autoplay-policy=no-user-gesture-required',
-      '--mute-audio',
     ];
+    if (!opts.captureAudio) args.push('--mute-audio');
     if (opts.audioFile) args.push(`--use-file-for-fake-audio-capture=${opts.audioFile}`);
     if (opts.shareScreen) {
       args.push(
@@ -245,13 +368,27 @@ export async function runMeetingBot(opts: {
       viewport: { width: 1280, height: 800 },
       permissions: ['microphone', 'camera'],
     });
+    if (opts.captureAudio) {
+      await context.exposeBinding('__remonaMeetingChunk', async (_source: any, payload: any) => {
+        try {
+          const raw = String(payload?.base64 || '');
+          if (!raw) return;
+          const chunk = Buffer.from(raw, 'base64');
+          if (chunk.length) opts.onAudioChunk?.(chunk, String(payload?.mime || 'audio/webm'));
+        } catch {
+          /* ignore malformed chunks */
+        }
+      });
+      await context.addInitScript(MEETING_AUDIO_CAPTURE_INIT);
+    }
     const page = await context.newPage();
     await page.goto(opts.url, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     if (opts.signal.aborted) return { ok: true, joined: false, stopped: true };
     await sleep(1200);
     if (opts.signal.aborted) return { ok: true, joined: false, stopped: true };
-    await fillDisplayName(page, opts.displayName || 'Remona');
-    await clickJoin(page);
+    const adapter = MEETING_PLATFORM_ADAPTERS[opts.platform || 'custom'] || MEETING_PLATFORM_ADAPTERS.custom;
+    await fillDisplayName(page, opts.displayName || 'Remona', adapter.nameSelectors);
+    await clickJoin(page, adapter.joinLabels);
     const joined = await waitForJoin(page, opts.joinTimeoutMs || config.meetingBotJoinTimeoutMs, opts.signal);
     if (!joined) {
       if (opts.signal.aborted) return { ok: true, joined: false, stopped: true };
@@ -283,17 +420,21 @@ export async function runMeetingBot(opts: {
     }
     if (opts.chatMessage != null && String(opts.chatMessage).trim()) {
       await sleep(400);
-      record('chat', await postChatMessage(page, String(opts.chatMessage).trim()));
+      record('chat', await postChatMessage(page, String(opts.chatMessage).trim(), adapter.chatSelectors));
     }
     if (opts.shareScreen) {
       await sleep(400);
-      record('screenShare', await startScreenShare(page));
+      record('screenShare', await startScreenShare(page, adapter.screenShareSelectors));
     }
 
     const deadline = Date.now() + Math.max(1, Math.min(120, opts.durationMinutes)) * 60_000;
     while (!opts.signal.aborted && Date.now() < deadline) {
       if (page.isClosed()) break;
       await sleep(500);
+    }
+    if (opts.captureAudio) {
+      await page.evaluate(() => (window as any).__remonaMeetingStopCapture?.()).catch(() => {});
+      await sleep(700);
     }
     return {
       ok: true,

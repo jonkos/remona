@@ -55,6 +55,7 @@ import type {
   Meeting,
   MeetingBotActionState,
   MeetingBotActions,
+  MeetingTranscript,
   MarketplaceAuthorProfile,
   MarketplaceReview,
   MarketplaceCollection,
@@ -562,10 +563,26 @@ function normalizeMeetingBotActions(raw: any): MeetingBotActions | undefined {
   const chat = normalizeBotAction(raw.chat);
   const audio = normalizeBotAction(raw.audio);
   const screenShare = normalizeBotAction(raw.screenShare);
+  const listen = normalizeBotAction(raw.listen);
   if (chat) out.chat = chat;
   if (audio) out.audio = audio;
   if (screenShare) out.screenShare = screenShare;
+  if (listen) out.listen = listen;
   return Object.keys(out).length ? out : undefined;
+}
+
+function normalizeMeetingTranscript(raw: any): MeetingTranscript | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const status = ['capturing', 'transcribing', 'ready', 'unavailable', 'error'].includes(raw.status) ? raw.status : 'error';
+  const out: MeetingTranscript = {
+    status,
+    updatedAt: String(raw.updatedAt || now()),
+  };
+  if (raw.text != null && String(raw.text).trim()) out.text = String(raw.text).trim().slice(0, 120_000);
+  if (raw.language) out.language = String(raw.language).slice(0, 20);
+  if (raw.error) out.error = String(raw.error).slice(0, 500);
+  if (raw.redaction && typeof raw.redaction === 'object') out.redaction = raw.redaction;
+  return out;
 }
 
 function normalizeBrandVoices(raw: any): BrandVoice[] | undefined {
@@ -1645,6 +1662,22 @@ function load(): Db {
             ...(m.chatMessage ? { chatMessage: String(m.chatMessage).slice(0, 1000) } : {}),
             ...(m.speakText ? { speakText: String(m.speakText).slice(0, 1000) } : {}),
             ...(m.shareScreen ? { shareScreen: true } : {}),
+            ...(m.transcribe ? { transcribe: true } : {}),
+            ...(m.consent && typeof m.consent === 'object'
+              ? {
+                  consent: {
+                    confirmed: Boolean(m.consent.confirmed),
+                    ...(m.consent.confirmedAt ? { confirmedAt: String(m.consent.confirmedAt) } : {}),
+                    ...(m.consent.confirmedBy ? { confirmedBy: String(m.consent.confirmedBy).slice(0, 200) } : {}),
+                    ...(m.consent.statement ? { statement: String(m.consent.statement).slice(0, 2000) } : {}),
+                    ...(m.consent.version ? { version: String(m.consent.version).slice(0, 40) } : {}),
+                  },
+                }
+              : {}),
+            ...(normalizeMeetingTranscript(m.transcript) ? { transcript: normalizeMeetingTranscript(m.transcript) } : {}),
+            ...(m.summary ? { summary: String(m.summary).slice(0, 4000) } : {}),
+            ...(m.handoff && typeof m.handoff === 'object' ? { handoff: m.handoff } : {}),
+            ...(Array.isArray(m.handoffDeliveries) ? { handoffDeliveries: m.handoffDeliveries.slice(0, 20) } : {}),
             ...(normalizeMeetingBotActions(m.botActions) ? { botActions: normalizeMeetingBotActions(m.botActions) } : {}),
             status: ['scheduled', 'joining', 'joined', 'ended', 'failed', 'cancelled'].includes(m.status) ? m.status : 'scheduled',
             createdAt: String(m.createdAt || now()),
@@ -3083,6 +3116,9 @@ export function createMeeting(
     ...(input.chatMessage ? { chatMessage: String(input.chatMessage).slice(0, 1000) } : {}),
     ...(input.speakText ? { speakText: String(input.speakText).slice(0, 1000) } : {}),
     ...(input.shareScreen ? { shareScreen: true } : {}),
+    ...(input.transcribe ? { transcribe: true } : {}),
+    ...(input.consent ? { consent: input.consent } : {}),
+    ...(input.transcript ? { transcript: input.transcript } : {}),
     ...(input.botActions ? { botActions: input.botActions } : {}),
     status: 'scheduled',
     createdAt: nowIso,
@@ -3114,6 +3150,30 @@ export function updateMeeting(id: string, patch: Partial<Meeting>, teamId?: stri
   if (patch.shareScreen !== undefined) {
     if (patch.shareScreen) meeting.shareScreen = true;
     else delete meeting.shareScreen;
+  }
+  if (patch.transcribe !== undefined) {
+    if (patch.transcribe) meeting.transcribe = true;
+    else delete meeting.transcribe;
+  }
+  if ('transcript' in patch) {
+    if (patch.transcript) meeting.transcript = normalizeMeetingTranscript(patch.transcript);
+    else delete meeting.transcript;
+  }
+  if (patch.consent !== undefined) {
+    if (patch.consent) meeting.consent = patch.consent;
+    else delete meeting.consent;
+  }
+  if (patch.summary !== undefined) {
+    if (patch.summary) meeting.summary = String(patch.summary).slice(0, 4000);
+    else delete meeting.summary;
+  }
+  if (patch.handoff !== undefined) {
+    if (patch.handoff) meeting.handoff = patch.handoff;
+    else delete meeting.handoff;
+  }
+  if (patch.handoffDeliveries !== undefined) {
+    if (patch.handoffDeliveries) meeting.handoffDeliveries = patch.handoffDeliveries;
+    else delete meeting.handoffDeliveries;
   }
   if ('botActions' in patch) {
     if (patch.botActions) meeting.botActions = normalizeMeetingBotActions(patch.botActions);

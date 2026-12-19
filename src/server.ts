@@ -20,7 +20,7 @@ import { DemoAgent } from './agent.js';
 import { runMeetingBot } from './meeting-bot.js';
 import { applyDemoAutofixes, runDemoChecks } from './demo-ci.js';
 import { evaluateAbExperiment } from './ab.js';
-import { REDACTION_ENTITIES, normalizeRedactionEntities } from './redaction.js';
+import { REDACTION_ENTITIES, normalizeRedactionEntities, redactText } from './redaction.js';
 import {
   accessTrustDocument,
   askTrustQuestion,
@@ -2106,7 +2106,7 @@ app.get('/api/health', async (req) => ({
     enabled: config.meetingBotEnabled,
     intervalMs: config.meetingBotIntervalMs,
     joinTimeoutMs: config.meetingBotJoinTimeoutMs,
-    features: { chat: true, audio: true, screenShare: true },
+    features: { chat: true, audio: true, screenShare: true, transcribe: Boolean(config.whisperUrl) },
   },
   media: { objectStorage: objectStorageInfo() },
 }));
@@ -4587,14 +4587,18 @@ function startMeetingBotFor(meeting: Meeting): Meeting | undefined {
   }
   const controller = new AbortController();
   activeMeetingBots.set(meeting.id, controller);
+  const startedAtIso = new Date().toISOString();
   store.updateMeeting(meeting.id, {
     status: 'joining',
-    startedAt: new Date().toISOString(),
+    startedAt: startedAtIso,
     joinedAt: undefined,
     endedAt: undefined,
     error: undefined,
     detail: undefined,
+    ...(meeting.transcribe ? { transcript: { status: 'capturing' as const, updatedAt: startedAtIso } } : {}),
   });
+  const audioChunks: Buffer[] = [];
+  let audioMime = 'audio/webm';
   void (async () => {
     let audioFile: string | undefined;
     if (meeting.speakText) {
@@ -4623,12 +4627,18 @@ function startMeetingBotFor(meeting: Meeting): Meeting | undefined {
     }
     return runMeetingBot({
       url: meeting.meetingUrl,
+      platform: meeting.platform,
       displayName: meeting.displayName || flow.presenter || 'Remona',
       durationMinutes: meeting.durationMinutes,
       signal: controller.signal,
       chatMessage: meeting.chatMessage,
       audioFile,
       shareScreen: meeting.shareScreen,
+      captureAudio: Boolean(meeting.transcribe),
+      onAudioChunk: (chunk, mime) => {
+        audioChunks.push(chunk);
+        audioMime = mime || audioMime;
+      },
       onJoined: (info) => {
         const current = store.getMeeting(meeting.id);
         if (!current || current.status === 'cancelled') return;
@@ -4645,26 +4655,129 @@ function startMeetingBotFor(meeting: Meeting): Meeting | undefined {
       },
     });
   })()
-    .then((result) => {
+    .then(async (result) => {
       const current = store.getMeeting(meeting.id);
       if (!current || current.status === 'cancelled') return;
+      const nowIso = new Date().toISOString();
       if (result.joined) {
         store.updateMeeting(meeting.id, {
           status: 'ended',
-          endedAt: new Date().toISOString(),
+          endedAt: nowIso,
           ...(result.stopped ? { detail: 'Left meeting (stopped by user).' } : {}),
         });
       } else if (result.stopped) {
         store.updateMeeting(meeting.id, {
           status: 'ended',
-          endedAt: new Date().toISOString(),
+          endedAt: nowIso,
           detail: 'Stopped before joining.',
         });
       } else {
         store.updateMeeting(meeting.id, {
           status: 'failed',
           error: result.error || 'Meeting join failed.',
-          endedAt: new Date().toISOString(),
+          endedAt: nowIso,
+        });
+      }
+      if (!meeting.transcribe) return;
+      if (!result.joined) {
+        store.updateMeeting(meeting.id, {
+          transcript: { status: 'unavailable', error: result.error || 'Bot did not join the meeting.', updatedAt: nowIso },
+        });
+        return;
+      }
+      const before = store.getMeeting(meeting.id);
+      if (!before || before.status === 'cancelled') return;
+      if (!audioChunks.length) {
+        store.updateMeeting(meeting.id, {
+          transcript: { status: 'unavailable', error: 'No meeting audio was captured. The meeting page may not use WebRTC audio.', updatedAt: new Date().toISOString() },
+          botActions: { ...(before.botActions || {}), listen: { attempted: true, ok: false, error: 'No meeting audio was captured.' } },
+        });
+        return;
+      }
+      store.updateMeeting(meeting.id, {
+        transcript: { status: 'transcribing', updatedAt: new Date().toISOString() },
+        botActions: { ...(before.botActions || {}), listen: { attempted: true, ok: true } },
+      });
+      try {
+        const language = flow.language || 'en';
+        const hotwords = flow.sttHotwords?.length ? flow.sttHotwords : config.sttHotwords;
+        const transcribed = await transcribeAudio(Buffer.concat(audioChunks), audioMime, language, hotwords);
+        const text = transcribed.text.trim();
+        if (!text) {
+          store.updateMeeting(meeting.id, {
+            transcript: { status: 'error', error: 'No speech was recognized in the meeting audio.', language, updatedAt: new Date().toISOString() },
+            botActions: { ...(store.getMeeting(meeting.id)?.botActions || {}), listen: { attempted: true, ok: false, error: 'No speech was recognized.' } },
+          });
+          return;
+        }
+        const privacy = store.effectiveTeamPrivacy(meeting.teamId);
+        let finalText = text;
+        let redaction: any;
+        if (privacy.redactionEnabled && privacy.redactTranscripts) {
+          const redacted = redactText(text, privacy.redactionEntities);
+          finalText = redacted.text;
+          redaction = {
+            at: new Date().toISOString(),
+            transcripts: true,
+            recording: false,
+            entities: privacy.redactionEntities,
+            counts: redacted.counts,
+            total: redacted.total,
+            recordingMode: 'none',
+          };
+        }
+        const transcriptUpdatedAt = new Date().toISOString();
+        const sentences = finalText
+          .split(/(?<=[.!?])\s+/)
+          .map((line) => line.trim())
+          .filter(Boolean);
+        const syntheticSession = {
+          id: `meeting-${meeting.id}`,
+          teamId: meeting.teamId,
+          flowId: flow.id,
+          status: 'ended',
+          transcript: sentences.map((line) => ({ role: /[?]$/.test(line) ? 'user' : 'assistant', text: line, at: transcriptUpdatedAt })),
+          visitor: meeting.note ? { name: meeting.note } : {},
+          screensReached: [],
+          summary: finalText.slice(0, 400),
+          createdAt: meeting.createdAt,
+          endedAt: transcriptUpdatedAt,
+          durationSeconds: Math.max(0, Math.round((Date.now() - new Date(meeting.startedAt || meeting.createdAt).getTime()) / 1000)),
+        } as any;
+        const handoffSettings = store.getTeam(meeting.teamId)?.handoff;
+        let summary = finalText.slice(0, 600);
+        let handoffBrief: any;
+        let deliveries: any[] = [];
+        try {
+          handoffBrief = await buildHandoffBrief(syntheticSession, flow, handoffSettings, { baseUrl: baseFor() });
+          if (handoffBrief?.summary) summary = handoffBrief.summary;
+          if (handoffSettings && handoffDestinations(handoffSettings).any) {
+            deliveries = await deliverHandoff(syntheticSession, flow, handoffBrief, handoffSettings, {
+              baseUrl: baseFor(),
+              demoUrl: linkFor({}, flow),
+              meetingHostUrl: `${baseFor()}/meet/${encodeURIComponent(flow.slug || flow.token)}`,
+            });
+          }
+        } catch {
+          /* summary/handoff is best effort; transcript stays available */
+        }
+        store.updateMeeting(meeting.id, {
+          transcript: {
+            status: 'ready',
+            text: finalText.slice(0, 120_000),
+            language: transcribed.language || language,
+            ...(redaction ? { redaction } : {}),
+            updatedAt: transcriptUpdatedAt,
+          },
+          summary,
+          ...(handoffBrief ? { handoff: handoffBrief } : {}),
+          ...(deliveries.length ? { handoffDeliveries: deliveries } : {}),
+        });
+      } catch (err) {
+        const message = (err as Error)?.message || String(err);
+        store.updateMeeting(meeting.id, {
+          transcript: { status: 'error', error: message.slice(0, 500), updatedAt: new Date().toISOString() },
+          botActions: { ...(store.getMeeting(meeting.id)?.botActions || {}), listen: { attempted: true, ok: false, error: message.slice(0, 500) } },
         });
       }
     })
@@ -4716,6 +4829,20 @@ app.post('/api/meetings/schedule', async (req, reply) => {
   const chatMessage = body.chatMessage ? String(body.chatMessage).trim().slice(0, 1000) : undefined;
   const speakText = body.speakText ? String(body.speakText).trim().slice(0, 1000) : undefined;
   const shareScreen = body.shareScreen === true;
+  const transcribe = body.transcribe === true;
+  const consent = body.consent === true;
+  if (transcribe && !consent) {
+    return bad(reply, 'Confirm participant consent before enabling meeting transcription.');
+  }
+  const consentRecord = transcribe
+    ? {
+        confirmed: true,
+        confirmedAt: new Date().toISOString(),
+        confirmedBy: currentUser(req)?.email || 'workspace admin',
+        statement: 'Meeting bot transcribes meeting audio with participant consent.',
+        version: '1',
+      }
+    : undefined;
   const meeting = store.createMeeting({
     teamId: teamIdFor(req),
     flowId: flow.id,
@@ -4728,6 +4855,8 @@ app.post('/api/meetings/schedule', async (req, reply) => {
     ...(chatMessage ? { chatMessage } : {}),
     ...(speakText ? { speakText } : {}),
     ...(shareScreen ? { shareScreen: true } : {}),
+    ...(transcribe ? { transcribe: true } : {}),
+    ...(consentRecord ? { consent: consentRecord } : {}),
   });
   audit(req, 'meeting.scheduled', `${platform} ${meeting.scheduledAt}`);
   return reply.code(201).send({ meeting });

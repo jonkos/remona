@@ -17,7 +17,19 @@ After joining, the bot can optionally run up to three engagement actions (best e
 - **Spoken greeting** (`speakText`): synthesized with the configured TTS engine (local Kokoro/Piper or cloud) for the demo's language/voice profile, then injected as the bot microphone with Chromium's `--use-file-for-fake-audio-capture=<wav>` fake device. The WAV is cached under `DATA_DIR/audio/` (and mirrored to S3 when configured). Chromium loops the fake capture file, so a short greeting may repeat on longer calls — keep it brief.
 - **Screen share request** (`shareScreen: true`): launches Chromium with `Entire screen` auto-selection flags and clicks the meeting's present/share control; when a platform chooser appears it picks `Entire screen` and confirms `Share`/`Start sharing`.
 
-Each attempted action is recorded as `{ attempted, ok, error?, file? }` under `botActions.chat`, `botActions.audio` or `botActions.screenShare`; failures never abort the join or stop the bot. The bot still does not **listen** to meeting audio, transcribe speech or make the demo screens drive themselves. Google Meet/Zoom/Teams may put external participants in a waiting room; the host must admit the bot. Pages requiring a signed-in browser profile or SSO cannot be joined by the anonymous bot. Media injection/control selectors are platform-dependent and should be verified against the target meeting product.
+Each attempted action is recorded as `{ attempted, ok, error?, file? }` under `botActions.chat`, `botActions.audio` or `botActions.screenShare`; failures never abort the join or stop the bot.
+
+## Meeting transcript, consent and handoff (Meeting bot 2.0)
+
+When the meeting is scheduled with `transcribe: true` **and** `consent: true`, the bot also listens to the meeting:
+
+- Chromium injects a small WebRTC audio hook into every frame. Remote `RTCPeerConnection` audio tracks (Google Meet, Zoom web, Microsoft Teams web, and other WebRTC meeting apps) are mixed into one `MediaRecorder` stream (`audio/webm;codecs=opus`); captured chunks are streamed from the page to the Node process over a Playwright binding. Raw audio is kept in memory for the meeting duration and is not written to disk.
+- On leave/stop, the audio is sent to the configured Whisper STT (`WHISPER_URL`, default `http://127.0.0.1:8087`) with the demo language and STT hotwords. The transcript is stored on the meeting as `transcript: { status, text, language, updatedAt, redaction? }` (`status`: `capturing`, `transcribing`, `ready`, `unavailable`, `error`).
+- Workspace privacy settings apply: when `redactionEnabled` and `redactTranscripts` are on, the transcript is redacted with the workspace entity list before it is stored, and the redaction counts are saved under `transcript.redaction`. The bot records `consent: { confirmed, confirmedAt, confirmedBy, statement, version }` on the meeting; requesting `transcribe` without `consent: true` returns HTTP 400.
+- After a ready transcript, Remona generates a meeting `summary` and a handoff brief (`handoff`: summary, next step, key questions, suggested replies, slots and links; LLM-enhanced when configured, rules fallback otherwise). If the workspace has handoff destinations configured (Slack, Teams or generic webhook), the same brief is delivered there and delivery results are stored in `handoffDeliveries`. The meeting transcript is also shown in the Meetings dashboard with a collapsible transcript, summary and next step.
+- Platform-specific selectors for join/name/chat/screen-share are layered in `MEETING_PLATFORM_ADAPTERS` (Meet, Zoom, Teams, custom). All selectors remain best-effort and can change when the meeting provider updates its UI.
+
+Meeting audio capture requires the meeting page to use WebRTC remote audio tracks. If no remote audio is exposed (for example a platform using a proprietary plugin or a page that blocks audio capture), the transcript is marked `unavailable` with an explanatory error while the join/other actions still succeed. Google Meet/Zoom/Teams may put external participants in a waiting room; the host must admit the bot. Pages requiring a signed-in browser profile or SSO cannot be joined by the anonymous bot.
 
 ## Schedule via dashboard
 
@@ -53,7 +65,9 @@ Schedule body:
   "note": "Acme onboarding call",
   "chatMessage": "Hi — Remona here. I can walk you through the demo.",
   "speakText": "Hi everyone, Remona joining with a quick demo.",
-  "shareScreen": true
+  "shareScreen": true,
+  "transcribe": true,
+  "consent": true
 }
 ```
 
@@ -61,7 +75,9 @@ Schedule body:
 - `durationMinutes` is clamped to 1–120.
 - `platform` is `meet`, `zoom`, `teams` or `custom`.
 - `chatMessage` and `speakText` are optional strings capped at 1000 characters; `shareScreen` is an optional boolean.
-- `botActions` persists per-action `{ attempted, ok, error?, file? }` for chat, audio and screen share; it is shown in the Meetings list and returned by `GET /api/meetings/:id`.
+- `transcribe: true` enables meeting audio capture/transcription and requires `consent: true` (participant consent confirmation); otherwise the request is rejected with HTTP 400. `consent` is stored on the meeting.
+- `botActions` persists per-action `{ attempted, ok, error?, file? }` for chat, audio, screenShare and listen (meeting transcription); it is shown in the Meetings list and returned by `GET /api/meetings/:id`.
+- `transcript` (status/text/language/redaction), `summary`, `handoff` and `handoffDeliveries` are persisted on the meeting and returned by `GET /api/meetings/:id` and the list.
 - A meeting moves through `scheduled → joining → joined → ended`, or `failed` / `cancelled`.
 - `POST /:id/join` returns 409 if the bot is already `joining`/`joined`; cancelled meetings cannot be joined.
 
@@ -76,8 +92,8 @@ Schedule body:
 
 The bot is a separate Chromium instance from demo call agents; every active meeting uses one browser. Plan host memory accordingly and avoid scheduling overlapping long meetings on small hosts.
 
-`GET /api/health` includes `meetingBot: { enabled, intervalMs, joinTimeoutMs, features: { chat, audio, screenShare } }`.
+`GET /api/health` includes `meetingBot: { enabled, intervalMs, joinTimeoutMs, features: { chat, audio, screenShare, transcribe } }`.
 
 ## Tests
 
-`tests/meeting-bot.test.mjs` starts a mock meeting page and verifies: schedule validation, manual join (name filled, join button clicked, `joined` status and fixture join event), stop, scheduler auto-join of a due meeting, cancellation preventing a join, listing and deletion. `tests/meeting-bot-engagement.test.mjs` uses a mock meeting page plus a mock OpenAI TTS endpoint to verify chat posting, synthesized microphone greeting WAV and screen-share control click, including `botActions` state on the meeting.
+`tests/meeting-bot.test.mjs` starts a mock meeting page and verifies: schedule validation, manual join (name filled, join button clicked, `joined` status and fixture join event), stop, scheduler auto-join of a due meeting, cancellation preventing a join, listing and deletion. `tests/meeting-bot-engagement.test.mjs` uses a mock meeting page plus a mock OpenAI TTS endpoint to verify chat posting, synthesized microphone greeting WAV and screen-share control click, including `botActions` state on the meeting. `tests/meeting-bot-transcript.test.mjs` uses a mock WebRTC meeting page and a mock Whisper endpoint to verify consent gating, WebRTC audio capture, transcript persistence, PII redaction, summary and handoff brief generation.

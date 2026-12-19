@@ -709,6 +709,7 @@ export function Admin() {
       chatMessage: '',
       speakText: '',
       shareScreen: false,
+      transcribe: false,
     };
   });
 
@@ -2157,12 +2158,14 @@ export function Admin() {
           chatMessage: meetingForm.chatMessage.trim() || undefined,
           speakText: meetingForm.speakText.trim() || undefined,
           shareScreen: meetingForm.shareScreen,
+          transcribe: meetingForm.transcribe,
+          consent: meetingForm.transcribe,
         }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
       setMeetingMessage(`Scheduled for ${fmtDate(data.meeting.scheduledAt)}.`);
-      setMeetingForm((prev) => ({ ...prev, meetingUrl: '', note: '', chatMessage: '', speakText: '', shareScreen: false }));
+      setMeetingForm((prev) => ({ ...prev, meetingUrl: '', note: '', chatMessage: '', speakText: '', shareScreen: false, transcribe: false }));
       await reloadMeetings();
       flash('Meeting scheduled');
     } catch (err) {
@@ -8022,6 +8025,14 @@ export function Admin() {
                     />
                     <span>Request screen share after joining (Chromium auto-selects Entire screen; best effort)</span>
                   </label>
+                  <label className="dash-field checkbox">
+                    <input
+                      type="checkbox"
+                      checked={meetingForm.transcribe}
+                      onChange={(e) => setMeetingForm({ ...meetingForm, transcribe: e.target.checked })}
+                    />
+                    <span>Transcribe meeting audio (WebRTC audio → Whisper STT; confirm participants consent to recording/transcription)</span>
+                  </label>
                   <div className="dash-rec-actions">
                     <button type="submit" className="dash-btn primary">Schedule bot join</button>
                   </div>
@@ -8059,14 +8070,29 @@ export function Admin() {
                             {m.detail && <div className="dash-muted small">{m.detail}</div>}
                             {m.botActions && (
                               <div className="dash-muted small">
-                                {(['chat', 'audio', 'screenShare'] as const)
+                                {(['chat', 'audio', 'screenShare', 'listen'] as const)
                                   .filter((k) => m.botActions[k])
                                   .map((k) => {
                                     const action = m.botActions[k];
-                                    const label = k === 'chat' ? 'chat' : k === 'audio' ? 'audio' : 'screen share';
+                                    const label = k === 'chat' ? 'chat' : k === 'audio' ? 'audio' : k === 'listen' ? 'transcription' : 'screen share';
                                     return `${label}: ${action.ok ? 'ok' : `failed${action.error ? ` (${action.error})` : ''}`}`;
                                   })
                                   .join(' · ')}
+                              </div>
+                            )}
+                            {m.transcript && (
+                              <div className="dash-muted small" style={{ marginTop: 6 }}>
+                                <span className="dash-badge">transcript: {m.transcript.status}</span>
+                                {m.transcript.error && <div style={{ color: 'var(--danger)' }}>{m.transcript.error}</div>}
+                                {m.transcript.text && (
+                                  <details style={{ marginTop: 4 }}>
+                                    <summary>Meeting transcript ({m.transcript.text.length} chars)</summary>
+                                    <pre style={{ whiteSpace: 'pre-wrap', margin: '6px 0 0', fontSize: 12 }}>{m.transcript.text}</pre>
+                                  </details>
+                                )}
+                                {m.summary && <div style={{ marginTop: 4 }}>Summary: {m.summary}</div>}
+                                {m.handoff?.nextStep && <div style={{ marginTop: 2 }}>Next step: {m.handoff.nextStep}</div>}
+                                {m.handoffDeliveries?.length > 0 && <div style={{ marginTop: 2 }}>Handoff deliveries: {m.handoffDeliveries.map((d: any) => `${d.provider}:${d.ok ? 'ok' : 'failed'}`).join(' · ')}</div>}
                               </div>
                             )}
                           </div>

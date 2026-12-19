@@ -878,6 +878,19 @@ export type MeetingBotActions = {
   chat?: MeetingBotActionState;
   audio?: MeetingBotActionState;
   screenShare?: MeetingBotActionState;
+  listen?: MeetingBotActionState;
+};
+
+export type MeetingTranscriptStatus = 'capturing' | 'transcribing' | 'ready' | 'unavailable' | 'error';
+
+/** Transcript of meeting audio captured by the bot (when transcription is enabled). */
+export type MeetingTranscript = {
+  status: MeetingTranscriptStatus;
+  text?: string;
+  language?: string;
+  error?: string;
+  redaction?: SessionRedaction;
+  updatedAt: string;
 };
 
 /** A scheduled meeting the browser bot should join automatically. */
@@ -897,6 +910,16 @@ export type Meeting = {
   speakText?: string;
   /** Optional best-effort screen share request after joining. */
   shareScreen?: boolean;
+  /** Opt-in: capture the meeting audio and transcribe it with the configured Whisper STT. */
+  transcribe?: boolean;
+  /** Participant consent confirmation recorded when transcription was requested. */
+  consent?: { confirmed: boolean; confirmedAt?: string; confirmedBy?: string; statement?: string; version?: string };
+  /** Transcript state/text captured from the meeting audio. */
+  transcript?: MeetingTranscript;
+  /** Summary and handoff brief generated from the meeting transcript. */
+  summary?: string;
+  handoff?: HandoffBrief;
+  handoffDeliveries?: CrmDelivery[];
   botActions?: MeetingBotActions;
   status: MeetingStatus;
   createdAt: string;
