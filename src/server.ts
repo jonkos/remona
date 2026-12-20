@@ -2313,7 +2313,7 @@ function oauthAuthPage(opts: {
         <button class="oauth-btn" type="submit" name="action" value="deny">Deny</button>
       </form>`;
   return `<!doctype html><html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Authorize MCP client — Remona</title><link rel="icon" href="/favicon.svg" type="image/svg+xml" /><link rel="stylesheet" href="/fonts/fonts.css" />
+<title>Authorize MCP client — Remona</title><link rel="icon" href="/favicon.svg?v=20261220" type="image/svg+xml" /><link rel="stylesheet" href="/fonts/fonts.css" />
 <style>
   body{margin:0;background:#f4f0e6;color:#1e211c;font-family:'IBM Plex Sans','Segoe UI',sans-serif;line-height:1.5}
   main{max-width:520px;margin:0 auto;padding:48px 22px 60px}
