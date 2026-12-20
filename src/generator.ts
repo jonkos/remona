@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { chromium } from 'playwright-core';
 import { config } from './config.js';
+import { launchBrowser } from './browser.js';
 import { chat, llmConfigured, type ChatMessage } from './llm.js';
 import * as store from './store.js';
 import type { Flow, FlowStep, ScreenRecord } from './types.js';
@@ -41,9 +41,7 @@ const ALLOWED_ACTIONS = new Set(['click', 'type', 'navigate', 'scroll', 'wait', 
 const MAX_PAGES = 3;
 
 async function collectEvidence(targetUrl: string, maxPages = MAX_PAGES): Promise<PageEvidence[]> {
-  const browser = await chromium.launch({
-    executablePath: config.chromiumPath,
-    headless: true,
+  const browser = await launchBrowser({
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   try {
@@ -347,9 +345,7 @@ export type GenerateResult = {
 export async function captureScreens(targetUrl: string, maxScreens = 10): Promise<ScreenRecord[]> {
   const dir = path.join(config.dataDir, 'images');
   fs.mkdirSync(dir, { recursive: true });
-  const browser = await chromium.launch({
-    executablePath: config.chromiumPath,
-    headless: true,
+  const browser = await launchBrowser({
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   try {

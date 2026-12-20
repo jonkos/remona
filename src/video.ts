@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chromium } from 'playwright-core';
 import { config } from './config.js';
+import { launchBrowser } from './browser.js';
 import { captureScreens } from './generator.js';
 import * as store from './store.js';
 import { applyPronunciations, synthesize, ttsAvailableFor } from './tts.js';
@@ -666,9 +666,7 @@ async function runVideoJob(
     const dir = videosDir();
     const framesRoot = path.join(dir, `${job.id}-frames`);
     fs.mkdirSync(framesRoot, { recursive: true });
-    const browser = await chromium.launch({
-      executablePath: config.chromiumPath,
-      headless: true,
+    const browser = await launchBrowser({
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     });
     const frameFiles: Record<VideoFormat, string[]> = { '16:9': [], '9:16': [] };

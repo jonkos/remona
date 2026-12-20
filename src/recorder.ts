@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { chromium } from 'playwright-core';
 import { config } from './config.js';
+import { launchBrowser } from './browser.js';
 import { normalizeRedactionEntities, piiRedactionInit, redactText } from './redaction.js';
 import type { Flow, ScreenDriftResult, ScreenHotspot, ScreenRecord } from './types.js';
 
@@ -182,9 +182,7 @@ export async function recordScreens(input: RecordScreensInput): Promise<{
   const warnings: string[] = [];
   const screens: ScreenRecord[] = [];
 
-  const browser = await chromium.launch({
-    executablePath: config.chromiumPath,
-    headless: true,
+  const browser = await launchBrowser({
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   try {
@@ -410,9 +408,7 @@ export async function checkScreenDrift(flow: Flow): Promise<{
   const results: ScreenDriftResult[] = [];
   const screens = (flow.screens || []).slice(0, 30);
   if (!screens.length) return { results, checkedAt: new Date().toISOString() };
-  const browser = await chromium.launch({
-    executablePath: config.chromiumPath,
-    headless: true,
+  const browser = await launchBrowser({
     args: ['--no-sandbox', '--disable-dev-shm-usage'],
   });
   try {
