@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { chromium } from 'playwright-core';
 import { config } from './config.js';
+import { launchBrowser } from './browser.js';
 import { chat, llmConfigured } from './llm.js';
 import { mirrorFileToS3 } from './object-storage.js';
 import type {
@@ -307,13 +307,11 @@ export async function generateLocalizedScreenshots(
 ): Promise<{ screens: FlowLocalizationScreen[]; warnings: string[] }> {
   const warnings: string[] = [];
   if (!screens.some((screen) => screen.image)) return { screens, warnings };
-  let browser: Awaited<ReturnType<typeof chromium.launch>> | null = null;
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
   const outputDir = path.join(config.dataDir, 'images');
   fs.mkdirSync(outputDir, { recursive: true });
   try {
-    browser = await chromium.launch({
-      executablePath: config.chromiumPath,
-      headless: true,
+    browser = await launchBrowser({
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     });
     const page = await browser.newPage({ viewport: { width: 1280, height: 720 }, deviceScaleFactor: 1 });

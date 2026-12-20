@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { chromium, type Browser, type BrowserContext, type Locator, type Page } from 'playwright-core';
+import { type Browser, type BrowserContext, type Locator, type Page } from 'playwright-core';
 import { config } from './config.js';
+import { launchBrowser } from './browser.js';
 import type { MeetingBotActionState, MeetingBotActions, MeetingPlatform } from './types.js';
 
 export type MeetingBotActionType = keyof MeetingBotActions;
@@ -359,9 +360,7 @@ export async function runMeetingBot(opts: {
         '--allow-http-screen-capture'
       );
     }
-    browser = await chromium.launch({
-      executablePath: config.chromiumPath,
-      headless: true,
+    browser = await launchBrowser({
       args,
     });
     context = await browser.newContext({

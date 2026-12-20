@@ -1,5 +1,4 @@
 import {
-  chromium,
   type Browser,
   type BrowserContext,
   type CDPSession,
@@ -7,6 +6,7 @@ import {
   type Page,
 } from 'playwright-core';
 import { config } from './config.js';
+import { launchBrowser } from './browser.js';
 import type { ByoCredential } from './byo.js';
 import { chatStream, llmConfigured, type ChatMessage } from './llm.js';
 import { answerFromKnowledge } from './offline.js';
@@ -53,9 +53,7 @@ export class DemoAgent {
   }
 
   static async create(sessionId: string, flow: Flow, send: (msg: unknown) => void): Promise<DemoAgent> {
-    const browser = await chromium.launch({
-      executablePath: config.chromiumPath,
-      headless: true,
+    const browser = await launchBrowser({
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     });
     const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });

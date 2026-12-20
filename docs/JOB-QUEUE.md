@@ -63,3 +63,11 @@ Video/highlight renders can now run in an external process pool with durable cla
 ## Tests
 
 `tests/video-queue.test.mjs` covers restart recovery of an interrupted job, bounded concurrency with a mapped demo render, attempts/timestamps, queue status in `/api/queue` and `/api/health`, and idle queue state after completion. `tests/video-worker.test.mjs` covers external mode: the web process only enqueues, a worker claims and finishes a persisted job, a completed job releases its lock, and two racing workers execute the same job exactly once.
+
+## Browser concurrency
+
+All headless Chromium launches (video renders, session recordings, flow generation, screen capture, localization, meeting bot and live demo sessions) go through `launchBrowser()` in `src/browser.ts`.
+
+- `REMONA_BROWSER_CONCURRENCY` (default `2`, max `8`) caps how many Chromium browsers run at the same time in the process. Extra work waits for a free slot instead of launching another browser.
+- Every launch adds memory-saving flags (`--js-flags=--max-old-space-size=256`, `--renderer-process-limit=2`, `--disable-gpu`, `--disable-background-networking`, …).
+- A slot is released when the browser disconnects or when `close()` finishes.
