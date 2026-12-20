@@ -1,4 +1,5 @@
 import { config } from './config.js';
+import { attributionDetail } from './attribution.js';
 import * as store from './store.js';
 import { postSlack, slackConfigured } from './slack.js';
 import type { ChangeRequest, CrmContext, CrmDelivery, Deal, EmailDraft, Flow, LeadRoutingSettings, Session, SessionRouting } from './types.js';
@@ -986,7 +987,8 @@ export async function notifyChangeRequest(
   flow: Flow | undefined
 ): Promise<CrmDelivery | null> {
   const url = config.changeWebhookUrl || config.leadWebhookUrl;
-  const slackText = `New ${request.kind} request${flow ? ` for ${flow.name}` : ''}: ${request.message.slice(0, 250)}`;
+  const attribution = attributionDetail(request.source, request.page, request.referrer);
+  const slackText = `New ${request.kind} request${flow ? ` for ${flow.name}` : ''}${attribution ? ` · ${attribution.slice(0, 140)}` : ''}: ${request.message.slice(0, 250)}`;
   let delivery: CrmDelivery | null = null;
   if (url) {
     const body: LeadPayload = {

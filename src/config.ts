@@ -174,6 +174,7 @@ export const config = {
   rateLimitAuthPerMin: Math.max(1, Number(process.env.RATE_LIMIT_AUTH_PER_MIN || 20)),
   rateLimitLeadsPerMin: Math.max(1, Number(process.env.RATE_LIMIT_LEADS_PER_MIN || 60)),
   rateLimitReviewsPerMin: Math.max(1, Number(process.env.RATE_LIMIT_REVIEWS_PER_MIN || 20)),
+  rateLimitPageviewsPerMin: Math.max(1, Number(process.env.RATE_LIMIT_PAGEVIEWS_PER_MIN || 240)),
   rateLimitBackend: String(process.env.RATE_LIMIT_BACKEND || 'memory').toLowerCase() === 'postgres' ? 'postgres' : 'memory',
   slackWebhookUrl: offline ? '' : process.env.SLACK_WEBHOOK_URL || '',
   stripeSecretKey: offline ? '' : process.env.STRIPE_SECRET_KEY || '',

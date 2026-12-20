@@ -2711,6 +2711,9 @@ export function createChangeRequest(input: {
   name?: string;
   email?: string;
   message: string;
+  source?: Record<string, string>;
+  page?: string;
+  referrer?: string;
   teamId?: string;
 }): ChangeRequest {
   const d = load();
@@ -2723,6 +2726,9 @@ export function createChangeRequest(input: {
     ...(input.name ? { name: input.name } : {}),
     ...(input.email ? { email: input.email } : {}),
     message: input.message,
+    ...(input.source && Object.keys(input.source).length ? { source: input.source } : {}),
+    ...(input.page ? { page: input.page } : {}),
+    ...(input.referrer ? { referrer: input.referrer } : {}),
     status: 'open',
     createdAt: now(),
     updatedAt: now(),

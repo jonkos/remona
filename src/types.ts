@@ -693,6 +693,10 @@ export type ChangeRequest = {
   name?: string;
   email?: string;
   message: string;
+  /** First-party attribution from the public request (utm_* params). */
+  source?: Record<string, string>;
+  page?: string;
+  referrer?: string;
   status: 'open' | 'done';
   createdAt: string;
   updatedAt: string;

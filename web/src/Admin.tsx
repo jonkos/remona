@@ -201,6 +201,9 @@ type ChangeRequest = {
   name?: string;
   email?: string;
   message: string;
+  source?: Record<string, string>;
+  page?: string;
+  referrer?: string;
   status: string;
   createdAt: string;
   updatedAt: string;
@@ -511,6 +514,18 @@ function fmtDuration(s?: number) {
   const m = Math.floor(s / 60);
   const sec = Math.floor(s % 60);
   return m ? `${m}m ${sec}s` : `${sec}s`;
+}
+
+function changeRequestSource(r: ChangeRequest): string {
+  const source = r.source || {};
+  const parts: string[] = [];
+  for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
+    if (source[key]) parts.push(`${key.replace(/^utm_/, '')}=${source[key]}`);
+  }
+  if (source.ref) parts.push(`ref=${source.ref}`);
+  if (r.page) parts.push(r.page);
+  if (r.referrer) parts.push(`from ${r.referrer}`);
+  return parts.join(' · ');
 }
 
 function buyerInitials(name?: string) {
@@ -8174,6 +8189,78 @@ export function Admin() {
                   <Stat label="Recordings" value={insights.recordings ?? 0} />
                   <Stat label="Open findings" value={insights.findings?.open ?? 0} />
                 </div>
+                <section className="dash-card">
+                  <div className="dash-section-head">
+                    <h3>Launch traffic — getremona.com</h3>
+                    <span className="dash-muted small">First-party pageviews, no cookies · not filtered by demo</span>
+                  </div>
+                  <div className="stat-grid">
+                    <Stat label="Site pageviews" value={insights.site?.pageviews ?? 0} />
+                    <Stat label="Demo requests" value={insights.claims?.total ?? 0} />
+                  </div>
+                  <div className="dash-grid2 cards">
+                    <div>
+                      <h4>Site visits by source</h4>
+                      {(insights.site?.by_source || []).length === 0 ? (
+                        <div className="dash-muted small">No pageviews recorded for this period yet.</div>
+                      ) : (
+                        <table className="dash-table compact">
+                          <thead><tr><th>Source</th><th>Visits</th></tr></thead>
+                          <tbody>
+                            {(insights.site?.by_source || []).map((row: any) => (
+                              <tr key={row.source}><td>{row.source}</td><td>{row.views}</td></tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                    <div>
+                      <h4>Demo requests by source</h4>
+                      {(insights.claims?.by_source || []).length === 0 ? (
+                        <div className="dash-muted small">No demo requests recorded for this period yet.</div>
+                      ) : (
+                        <table className="dash-table compact">
+                          <thead><tr><th>Source</th><th>Requests</th></tr></thead>
+                          <tbody>
+                            {(insights.claims?.by_source || []).map((row: any) => (
+                              <tr key={row.source}><td>{row.source}</td><td>{row.claims}</td></tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      )}
+                    </div>
+                  </div>
+                  {(insights.site?.by_utm || []).length > 0 && (
+                    <>
+                      <h4>Site UTM breakdown</h4>
+                      <table className="dash-table compact">
+                        <thead><tr><th>Source</th><th>Medium</th><th>Campaign</th><th>Content</th><th>Visits</th></tr></thead>
+                        <tbody>
+                          {(insights.site?.by_utm || []).map((row: any, i: number) => (
+                            <tr key={`${row.source}-${row.campaign}-${row.content}-${i}`}>
+                              <td>{row.source || '—'}</td><td>{row.medium || '—'}</td><td>{row.campaign || '—'}</td><td>{row.content || '—'}</td><td>{row.views}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </>
+                  )}
+                  {(insights.claims?.by_utm || []).length > 0 && (
+                    <>
+                      <h4>Demo requests by UTM</h4>
+                      <table className="dash-table compact">
+                        <thead><tr><th>Source</th><th>Medium</th><th>Campaign</th><th>Content</th><th>Requests</th></tr></thead>
+                        <tbody>
+                          {(insights.claims?.by_utm || []).map((row: any, i: number) => (
+                            <tr key={`${row.source}-${row.campaign}-${row.content}-${i}`}>
+                              <td>{row.source || '—'}</td><td>{row.medium || '—'}</td><td>{row.campaign || '—'}</td><td>{row.content || '—'}</td><td>{row.claims}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </>
+                  )}
+                </section>
                 {insights.ab && (
                   <section className="dash-card ab-experiment-card">
                     <div className="dash-section-head">
@@ -8514,6 +8601,29 @@ export function Admin() {
                     </table>
                   </section>
                 </div>
+                {(insights.by_utm || []).length > 0 && (
+                  <section className="dash-card">
+                    <h3>Demo sessions by UTM</h3>
+                    <p className="dash-muted small">Per-link breakdown including utm_content; the By source / page table groups by utm_source only.</p>
+                    <table className="dash-table compact">
+                      <thead><tr><th>Source</th><th>Medium</th><th>Campaign</th><th>Content</th><th>Sessions</th><th>Completed</th><th>Emails</th><th>Ready</th></tr></thead>
+                      <tbody>
+                        {(insights.by_utm || []).map((row: any, i: number) => (
+                          <tr key={`${row.source}-${row.medium}-${row.campaign}-${row.content}-${i}`}>
+                            <td>{row.source || '—'}</td>
+                            <td>{row.medium || '—'}</td>
+                            <td>{row.campaign || '—'}</td>
+                            <td>{row.content || '—'}</td>
+                            <td>{row.sessions}</td>
+                            <td>{row.completed}</td>
+                            <td>{row.emails}</td>
+                            <td>{row.ready}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
                 {(insights.by_variant || []).length > 0 && (
                   <section className="dash-card">
                     <h3>By variant (A/B)</h3>
@@ -8800,6 +8910,7 @@ export function Admin() {
                             {r.name || r.email ? ' · ' : ''}
                             {fmtDate(r.createdAt)}
                           </div>
+                          {changeRequestSource(r) && <div className="dash-muted small">{changeRequestSource(r)}</div>}
                           <div>{r.message}</div>
                         </div>
                         <button type="button" className="dash-btn sm" onClick={() => void toggleChangeRequest(r)}>

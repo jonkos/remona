@@ -8,6 +8,8 @@ import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
 import { config } from './config.js';
+import { attributionLabel, cleanAttributionPath, cleanAttributionSource, cleanReferrer } from './attribution.js';
+import { recordSitePageview, siteAnalyticsSummary } from './site-analytics.js';
 import { BYO_PROVIDERS, normalizeByoApiKey, normalizeByoProvider, type ByoCredential } from './byo.js';
 import { alertStats, notifyErrorAlert } from './alerts.js';
 import { hashPassword, parseCookies, passwordProblem, verifyPassword } from './auth.js';
@@ -307,6 +309,7 @@ function isPublicApi(req: any): boolean {
   if (url === '/api/crm/events') return true;
   if (url === '/api/gallery' && req.method === 'GET') return true;
   if (url === '/api/change-requests' && req.method === 'POST') return true;
+  if (url === '/api/site/pageview' && req.method === 'POST') return true;
   if (url.startsWith('/api/portal/')) return true;
   if (url.startsWith('/api/marketplace/')) return true;
   if (url.startsWith('/api/trust/')) return true;
@@ -339,6 +342,8 @@ app.addHook('onRequest', async (req, reply) => {
       rule = { bucket: 'leads', limit: config.rateLimitLeadsPerMin };
     } else if (method === 'POST' && url === '/api/change-requests') {
       rule = { bucket: 'change-requests', limit: config.rateLimitLeadsPerMin };
+    } else if (method === 'POST' && url === '/api/site/pageview') {
+      rule = { bucket: 'pageviews', limit: config.rateLimitPageviewsPerMin };
     } else if (method === 'POST' && /^\/api\/marketplace\/templates\/[^/]+\/reviews$/.test(url)) {
       rule = { bucket: 'reviews', limit: config.rateLimitReviewsPerMin };
     } else if (method === 'POST' && /^\/api\/sessions\/[^/]+\/consent$/.test(url)) {
@@ -1251,6 +1256,30 @@ function buildInsights(query: any, teamId?: string) {
   }
   const bySource = [...bySourceMap.values()].sort((a, b) => b.sessions - a.sessions).slice(0, 20);
 
+  const byUtmMap = new Map<string, any>();
+  for (const s of sessions) {
+    const src = s.source || {};
+    const tuple = {
+      source: src.utm_source || '',
+      medium: src.utm_medium || '',
+      campaign: src.utm_campaign || '',
+      content: src.utm_content || '',
+      term: src.utm_term || '',
+    };
+    if (!tuple.source && !tuple.medium && !tuple.campaign && !tuple.content && !tuple.term) continue;
+    const key = JSON.stringify([tuple.source, tuple.medium, tuple.campaign, tuple.content, tuple.term]);
+    let row = byUtmMap.get(key);
+    if (!row) {
+      row = { ...tuple, sessions: 0, completed: 0, emails: 0, ready: 0 };
+      byUtmMap.set(key, row);
+    }
+    row.sessions += 1;
+    if (s.completed || s.status === 'ended') row.completed += 1;
+    if (s.visitor?.email || s.lead?.email) row.emails += 1;
+    if (s.ready) row.ready += 1;
+  }
+  const byUtm = [...byUtmMap.values()].sort((a, b) => b.sessions - a.sessions || a.source.localeCompare(b.source)).slice(0, 50);
+
   const byPageMap = new Map<string, any>();
   for (const s of sessions) {
     const page = s.page || 'unknown';
@@ -1318,6 +1347,36 @@ function buildInsights(query: any, teamId?: string) {
   const funnelBySource = bySource.slice(0, 5).map((row) => ({ source: row.source, ...buildFunnel(sourceSessionRows(row.source)) }));
   const abEvaluation = demo ? evaluateAbExperiment(demo, store.allSessions(teamId)) : null;
 
+  const requestRows = store
+    .listChangeRequests(teamId)
+    .filter((r) => r.kind === 'demo' && new Date(r.createdAt).getTime() >= cutoff);
+  const claimSourceMap = new Map<string, { source: string; claims: number }>();
+  const claimUtmMap = new Map<string, any>();
+  for (const request of requestRows) {
+    const label = attributionLabel(request.source, request.page || 'direct');
+    const sourceRow = claimSourceMap.get(label) || { source: label, claims: 0 };
+    sourceRow.claims += 1;
+    claimSourceMap.set(label, sourceRow);
+    const src = request.source || {};
+    const tuple = {
+      source: src.utm_source || '',
+      medium: src.utm_medium || '',
+      campaign: src.utm_campaign || '',
+      content: src.utm_content || '',
+      term: src.utm_term || '',
+    };
+    if (!tuple.source && !tuple.medium && !tuple.campaign && !tuple.content && !tuple.term) continue;
+    const key = JSON.stringify([tuple.source, tuple.medium, tuple.campaign, tuple.content, tuple.term]);
+    const utmRow = claimUtmMap.get(key) || { ...tuple, claims: 0 };
+    utmRow.claims += 1;
+    claimUtmMap.set(key, utmRow);
+  }
+  const claims = {
+    total: requestRows.length,
+    by_source: [...claimSourceMap.values()].sort((a, b) => b.claims - a.claims).slice(0, 20),
+    by_utm: [...claimUtmMap.values()].sort((a, b) => b.claims - a.claims || a.source.localeCompare(b.source)).slice(0, 50),
+  };
+
   return {
     demo: demo ? demo.slug || demo.token : null,
     days,
@@ -1344,8 +1403,11 @@ function buildInsights(query: any, teamId?: string) {
     by_day: [...byDayMap.values()],
     by_demo: byDemo,
     by_source: bySource,
+    by_utm: byUtm,
     by_page: byPage,
     by_variant: byVariant,
+    site: siteAnalyticsSummary(days),
+    claims,
     dropoff,
     exit_screens: exitScreens,
     findings: {
@@ -7049,6 +7111,9 @@ async function createChangeRequestFromBody(req: any, reply: any, demoIdOverride?
   if (message.length > 4000) return bad(reply, 'message is too long (max 4000 characters)');
   const demoId = demoIdOverride || (body.demoId ? String(body.demoId) : undefined);
   const flow = demoId ? store.getFlow(demoId, teamIdFor(req)) || store.findFlow(demoId, teamIdFor(req)) : undefined;
+  const source = cleanAttributionSource(body.source);
+  const page = cleanAttributionPath(body.page);
+  const referrer = cleanReferrer(body.referrer);
   const request = store.createChangeRequest({
     teamId: teamIdFor(req),
     demoId: flow?.id || demoId,
@@ -7057,12 +7122,25 @@ async function createChangeRequestFromBody(req: any, reply: any, demoIdOverride?
     name: body.name ? String(body.name) : undefined,
     email: body.email ? String(body.email) : undefined,
     message,
+    ...(Object.keys(source).length ? { source } : {}),
+    ...(page ? { page } : {}),
+    ...(referrer ? { referrer } : {}),
   });
   const delivery = await notifyChangeRequest(request, flow);
   return reply.code(201).send({ request, delivery });
 }
 
 app.post('/api/change-requests', async (req, reply) => createChangeRequestFromBody(req, reply));
+
+app.post('/api/site/pageview', async (req) => {
+  const ua = String(req.headers['user-agent'] || '');
+  if (/bot|crawler|spider|preview|slackbot|facebookexternalhit|whatsapp|discord/i.test(ua)) {
+    return { ok: true, ignored: true };
+  }
+  const body = (req.body || {}) as any;
+  const event = recordSitePageview({ path: body.path, referrer: body.referrer, source: body.source });
+  return { ok: true, recorded: Boolean(event) };
+});
 
 app.post('/api/flows/:id/change-requests', async (req, reply) =>
   createChangeRequestFromBody(req, reply, String((req.params as any).id))
