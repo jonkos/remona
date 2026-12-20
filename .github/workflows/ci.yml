@@ -62,6 +62,13 @@ jobs:
           $SUDO apt-get update
           $SUDO apt-get install -y ffmpeg postgresql-client qrencode
 
+      - name: Install Chromium
+        run: |
+          pnpm exec playwright-core install --with-deps chromium
+          CHROME="$(node --input-type=module -e "import { chromium } from 'playwright-core'; console.log(chromium.executablePath())")"
+          echo "CHROMIUM_PATH=$CHROME" >> "$GITHUB_ENV"
+          echo "CHROMIUM_PATH=$CHROME"
+
       - name: Secrets scan
         run: pnpm security:secrets
 
@@ -74,10 +81,5 @@ jobs:
       - name: Postgres integration tests
         run: pnpm test:postgres
 
-      - name: Install Chromium for E2E
-        run: pnpm exec playwright-core install --with-deps chromium
-
       - name: E2E tests
-        run: |
-          export CHROMIUM_PATH="$(node --input-type=module -e "import { chromium } from 'playwright-core'; console.log(chromium.executablePath())")"
-          pnpm test:e2e
+        run: pnpm test:e2e
