@@ -7,6 +7,7 @@ import { Resolver } from 'node:dns/promises';
 import Fastify from 'fastify';
 import fastifyStatic from '@fastify/static';
 import fastifyWebsocket from '@fastify/websocket';
+import fastifyCompress from '@fastify/compress';
 import { config } from './config.js';
 import { attributionLabel, cleanAttributionPath, cleanAttributionSource, cleanReferrer } from './attribution.js';
 import { recordSitePageview, siteAnalyticsSummary } from './site-analytics.js';
@@ -110,6 +111,9 @@ import {
 
 const app = Fastify({ logger: { level: process.env.LOG_LEVEL || 'info' } });
 await app.register(fastifyWebsocket);
+// Compress HTML/CSS/JS/JSON responses (including static assets and the API).
+// Must be registered before @fastify/static.
+await app.register(fastifyCompress, { global: true, threshold: 512, encodings: ['br', 'gzip'] });
 
 app.addContentTypeParser(
   ['image/png', 'image/jpeg', 'image/webp'],
