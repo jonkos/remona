@@ -1,0 +1,149 @@
+@import './transitions-root.css';
+
+/* --------------------------------------------------------------------------
+   transitions.dev recipes applied to the Remona app
+   - 06 modal open / close (Base UI Dialog)
+   - 16 tabs sliding (Base UI Tabs indicator)
+   - 15 shimmer text (widget thinking state)
+   - 39 button press and hover (dashboard, widget and icon buttons)
+   -------------------------------------------------------------------------- */
+
+/* 06 — Modal open / close, adapted to Base UI's data-starting-style / data-ending-style */
+.dash-modal-backdrop {
+  opacity: 1;
+  transition: opacity var(--modal-open-dur) var(--modal-ease);
+}
+.dash-modal-backdrop[data-starting-style],
+.dash-modal-backdrop[data-ending-style] {
+  opacity: 0;
+}
+.dash-modal-backdrop[data-ending-style] {
+  transition-duration: var(--modal-close-dur);
+}
+
+.dash-modal {
+  opacity: 1;
+  scale: 1;
+  transform-origin: center;
+  transition:
+    scale var(--modal-open-dur) var(--modal-ease),
+    opacity var(--modal-open-dur) var(--modal-ease);
+  will-change: transform, opacity;
+}
+.dash-modal[data-starting-style],
+.dash-modal[data-ending-style] {
+  opacity: 0;
+  scale: var(--modal-scale);
+}
+.dash-modal[data-ending-style] {
+  transition-duration: var(--modal-close-dur);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-modal,
+  .dash-modal-backdrop { transition: none !important; }
+}
+
+/* 16 — Tabs sliding, using Base UI Tabs.Indicator position variables */
+.dash-editor-tabs { position: relative; }
+.dash-tabs-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--active-tab-width);
+  height: var(--active-tab-height);
+  translate: var(--active-tab-left) var(--active-tab-top);
+  background: var(--surface);
+  border-radius: 7px;
+  box-shadow: var(--shadow-sm);
+  transition:
+    translate var(--tabs-dur) var(--tabs-ease),
+    width     var(--tabs-dur) var(--tabs-ease),
+    height    var(--tabs-dur) var(--tabs-ease);
+  will-change: transform, width;
+  z-index: 0;
+  pointer-events: none;
+}
+.dash-editor-tabs .dash-tab { position: relative; z-index: 1; }
+.dash-editor-tabs .dash-tab.on,
+.dash-editor-tabs .dash-tab[data-selected] {
+  background: transparent;
+  box-shadow: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-tabs-pill, .dash-tab { transition: none !important; }
+}
+
+/* 15 — Shimmer text */
+.t-shimmer {
+  position: relative;
+  display: inline-block;
+  color: var(--shimmer-base);
+}
+.t-shimmer::before {
+  content: attr(data-text);
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: linear-gradient(
+    90deg,
+    transparent          0%,
+    transparent         40%,
+    var(--shimmer-highlight) 50%,
+    transparent         60%,
+    transparent        100%
+  );
+  background-size: var(--shimmer-band) 100%;
+  background-repeat: no-repeat;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: t-shimmer var(--shimmer-dur) var(--shimmer-ease) infinite;
+}
+@keyframes t-shimmer {
+  0%   { background-position: 100% 0; }
+  100% { background-position: 0% 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-shimmer::before { animation: none !important; }
+}
+
+/* Use the widget's own light/dark muted and text colours for the shimmer band. */
+.od-page .t-shimmer {
+  --shimmer-base: var(--od-muted);
+  --shimmer-highlight: var(--od-text);
+}
+
+/* 39 — Button press and hover, attached to the app's existing button classes */
+:is(.t-press, .dash-btn, .od-btn, .od-icon-btn) {
+  transition:
+    scale var(--press-release) var(--press-ease),
+    background-color var(--press-hover-out) ease,
+    color var(--press-hover-out) ease,
+    border-color var(--press-hover-out) ease,
+    box-shadow var(--press-hover-out) ease,
+    filter var(--press-hover-out) ease;
+}
+@media (hover: hover) and (pointer: fine) {
+  :is(.t-press, .dash-btn, .od-btn, .od-icon-btn):hover {
+    transition-duration: var(--press-release), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in);
+  }
+}
+:is(.t-press, .dash-btn, .od-btn, .od-icon-btn):active:not(:disabled) {
+  scale: var(--press-scale);
+  transition-duration: var(--press-dur), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in), var(--press-hover-in);
+}
+:is(.t-press--icon, .od-icon-btn):active:not(:disabled) {
+  scale: var(--press-icon-scale);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .t-press:active,
+  .t-press--icon:active,
+  .dash-btn:active,
+  .od-btn:active,
+  .od-icon-btn:active { scale: none; }
+}

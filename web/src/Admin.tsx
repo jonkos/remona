@@ -5451,6 +5451,7 @@ export function Admin() {
               onValueChange={(value) => setEditorTab(value as typeof editorTab)}
             >
               <Tabs.List className="dash-editor-tabs">
+                <Tabs.Indicator className="dash-tabs-pill" />
                 {(
                   [
                     ['basics', 'Basics'],

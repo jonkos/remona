@@ -1878,7 +1878,12 @@ export function Widget({ flowKey }: { flowKey: string }) {
                 <Orb state={orbState} size="sm" levelRef={audioLevelRef} />
                 <div className="od-panel-id">
                   <div className="od-panel-name">{flow?.presenter || 'Remona'}</div>
-                  <div className="od-panel-status">{statusLabel}</div>
+                  <div
+                    className={`od-panel-status ${agentStatus === 'thinking' || transcribing ? 't-shimmer' : ''}`}
+                    data-text={statusLabel}
+                  >
+                    {statusLabel}
+                  </div>
                 </div>
                 <div className="od-panel-tools">
                   <span className="od-timer">{formatTime(elapsed)}</span>
@@ -1891,7 +1896,11 @@ export function Widget({ flowKey }: { flowKey: string }) {
               <div className="od-log">
                 {messages.length === 0 && (
                   <div className="od-typing-note">
-                    {agentStatus === 'thinking' ? 'Working on it…' : 'Say or type what you want to see.'}
+                    {agentStatus === 'thinking' ? (
+                      <span className="t-shimmer" data-text="Working on it…">Working on it…</span>
+                    ) : (
+                      'Say or type what you want to see.'
+                    )}
                   </div>
                 )}
                 {messages.map((m, i) => (
